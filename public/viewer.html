@@ -321,6 +321,11 @@
           </div>
           <div class="panel-scroll">
             <p class="inspector-intro">Choose a version to read. Restoring creates a new version; history is never rewritten.</p>
+            <div id="diffControls" class="diff-controls" hidden>
+              <label>From <select id="diffBase" aria-label="Base version"></select></label>
+              <label>To <select id="diffTarget" aria-label="Target version"></select></label>
+              <button id="compareVersionsBtn" type="button">Compare</button>
+            </div>
             <div id="versionList"></div>
             <p class="panel-footnote">Names and dates are the real check-ins from this artifact. Capability links decide what this page can show.</p>
           </div>
@@ -361,6 +366,21 @@
     <p id="confirmStatus" class="hint danger" role="alert" hidden></p>
     <div class="dialog-actions"><button id="confirmCancel" type="button" data-close>Cancel</button><button id="confirmSubmit" class="primary" type="submit">Confirm</button></div>
   </form>
+</dialog>
+
+<dialog id="diffDialog" class="manage-dialog diff-dialog" aria-labelledby="diffHeading">
+  <div class="diff-shell">
+    <div class="dialog-heading">
+      <h2 id="diffHeading">Compare versions</h2>
+      <button type="button" class="icon" data-close aria-label="Close diff"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="diff-dialog-bar">
+      <label>From <select id="diffDialogBase" aria-label="Compare from version"></select></label>
+      <label>To <select id="diffDialogTarget" aria-label="Compare to version"></select></label>
+      <span id="diffSummary" class="hint" role="status" aria-live="polite"></span>
+    </div>
+    <div id="diffBody" class="diff-body"></div>
+  </div>
 </dialog>
 
 <div id="toast" role="status" hidden><span id="toastText"></span><button id="toastShow" type="button">Show it</button></div>

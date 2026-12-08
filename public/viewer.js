@@ -23,6 +23,7 @@ import { createManageController } from './viewer/manage.js';
 import { createShareController } from './viewer/share.js';
 import { createSidebarController } from './viewer/sidebar.js';
 import { createExportController } from './viewer/export.js';
+import { createHistoryController } from './viewer/history.js';
 
 const NONCE = document.querySelector('meta[name="artifact-nonce"]')?.content ?? '';
 const WATCH_MS = 60_000;
@@ -319,6 +320,7 @@ function forgetAccount(previous = null) {
   }
   shareUI.resetAccount();
   sidebarUI.resetAccount();
+  historyUI.reset();
   guestUI.resetManagement();
   // The content role came from the link and still stands; management came from
   // the cookie and may not. Drop it now, then ask the server again rather than
@@ -2519,28 +2521,15 @@ $('bubbleText').addEventListener('input', savePointDraft);
 submitOnModEnter($('commentText'), $('commentForm'));
 submitOnModEnter($('bubbleText'), $('commentBubble'));
 
-function renderVersions() {
-  const count = info.timeline.length;
-  $('versionCount').textContent = `${count} check-in${count === 1 ? '' : 's'}`;
-  $('versionList').replaceChildren(...info.timeline.map(c => {
-    const item = el('a', {
-      className: 'version',
-      href: fragment({ token: link.token, at: c.uuid === info.tip ? '' : c.uuid.slice(0, 16) }),
-    },
-      el('span', { className: 'mono', textContent: shortId(c.uuid) }),
-      el('span', { className: 'what' },
-        el('span', { textContent: c.comment || '(no comment)' }),
-        el('span', { className: 'who', textContent: `${c.user} · ${ago(c.time)}` })),
-      c.uuid === info.tip ? el('span', { className: 'tag latest', textContent: 'Latest' }) : el('span'));
-    item.setAttribute('role', 'menuitemradio');
-    item.setAttribute('aria-checked', String(c.uuid === shown.checkin));
-    item.setAttribute('aria-current', String(c.uuid === shown.checkin));
-    return item;
-  }));
-  // The version the reader is on, so a long history opens where they are.
-  const active = $('versionList').querySelector('[aria-current="true"]');
-  if (active && inspectorMode === 'history') $('historyPanel').querySelector('.panel-scroll').scrollTop = Math.max(0, active.offsetTop - 48);
-}
+const historyUI = createHistoryController({
+  getArt: () => art,
+  getInfo: () => info,
+  getShown: () => shown,
+  getLink: () => link,
+  getInspectorMode: () => inspectorMode,
+  fetchTextBlobs: bundle => fetchBundleTextBlobs(art, bundle),
+});
+const { renderVersions } = historyUI;
 
 // ─── Manage, Share, Sidebar, and Export controllers ────────────────────────
 

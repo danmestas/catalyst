@@ -518,6 +518,38 @@ test('links from one artifact to another work in same tab, new unsandboxed tab, 
     await run('wait', '--fn', `new URLSearchParams(location.search).get("page") === "features/detail.html"`);
     await run('wait', '#frame[style*="display: block"]');
     assert.equal(await frameHeading(), 'MULTI-DETAIL');
+
+    // History version diff dialog: publish v2 on mp and compare in real Chrome
+    const v2Res = await fetch(`${app.base}/api/artifacts/${mp.id}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${app.owner}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        parent: mp.tip,
+        message: 'Second revision',
+        files: {
+          'index.html': Buffer.from('<!doctype html><html><body><h1>MULTI-HOME-V2</h1><p>Added paragraph</p></body></html>').toString('base64'),
+          'features/detail.html': Buffer.from('<!doctype html><html><body><h1>MULTI-DETAIL</h1></body></html>').toString('base64'),
+          'features/sibling.html': Buffer.from('<!doctype html><html><body><h1>MULTI-SIBLING</h1></body></html>').toString('base64'),
+          'notes.txt': Buffer.from('Release notes line\n').toString('base64'),
+        },
+      }),
+    });
+    assert.equal(v2Res.status, 200, await v2Res.text());
+    await run('open', mp.viewerUrl);
+    await run('wait', '#versionBtn:not([hidden])');
+    await run('click', '#versionBtn');
+    await run('wait', '#historyPanel:not([hidden])');
+    await run('wait', '.version-diff-btn');
+    await run('click', '.version-diff-btn');
+    await run('wait', '#diffDialog[open]');
+    await run('wait', '--fn', `document.querySelectorAll('#diffBody .diff-file').length === 4`);
+    const diffCheck = await evaluate(`({
+      summary: document.getElementById('diffSummary').textContent,
+      body: document.getElementById('diffBody').textContent,
+    })`);
+    assert.match(diffCheck.summary, /4 files changed/);
+    assert.ok(diffCheck.body.includes('MULTI-HOME-V2'), 'diff displays added text line');
+    assert.ok(diffCheck.body.includes('notes.txt'), 'diff displays added file');
   } finally {
     try { await run('close'); } catch { /* preserve original failure */ }
     app?.stop();
