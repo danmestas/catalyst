@@ -1,4 +1,4 @@
-# Working on html-artifact-publisher
+# Working on Catalyst
 
 Instructions for agents changing this repository. To publish pages with it instead,
 use the skills in `skills/` (start with `skills/publish-html-page`). To set up a new
@@ -34,7 +34,7 @@ Run all three before pushing. CI runs the same, plus the build.
 
 ## Deploy
 
-Merging to `main` deploys the build CI just tested. Prefer that. To deploy by hand:
+Landing to `trunk` deploys the build CI just tested (`ci/deploy.yml`). Prefer that. To deploy by hand:
 `npm run build:wasm && npm run deploy:prod` (secrets come from Doppler project
 `html-artifact-publisher`, config `prd`). `scripts/deploy.sh` refuses an engine over the
 size budget.

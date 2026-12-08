@@ -1671,7 +1671,7 @@ function publicationSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 // What an exporter error means for the person, and what to do. The raw reason stays as detail.
-const PUBLISH_HELP = 'https://github.com/danmestas/html-artifact-publisher#public-snapshots';
+const PUBLISH_HELP = 'https://github.com/danmestas/catalyst#public-snapshots';
 function publicationAdvice(error) {
   const e = String(error || '');
   if (/non-local .* resource/.test(e)) return 'The page loads something from another site: a script, style, image or font. Public pages cannot reach other sites. Bundle that file in the version and use a relative path.';
@@ -1907,8 +1907,8 @@ function renderActivity() {
 }
 function cliSetupGuide() {
   const commands = [
-    'git clone https://github.com/danmestas/html-artifact-publisher.git',
-    'cd html-artifact-publisher',
+    'git clone https://github.com/danmestas/catalyst.git',
+    'cd catalyst',
     `export HTML_PUBLISHER_URL=${JSON.stringify(location.origin)}`,
     'export HTML_PUBLISHER_TOKEN="<your-personal-credential>"',
     'node scripts/publish-html.mjs --title "My artifact" page.html',
@@ -1921,7 +1921,7 @@ function cliSetupGuide() {
     node('h2', { textContent: 'Publish from your terminal' }),
     node('p', { className: 'muted', textContent: 'Use Node.js 22 or newer. Replace the placeholder with your personal credential and page.html with your file. Publishing does not require Go or TinyGo.' }),
     node('pre', {}, node('code', { textContent: commands })), copy,
-    node('p', {}, node('a', { href: 'https://github.com/danmestas/html-artifact-publisher#cli-usage', target: '_blank', rel: 'noopener noreferrer', textContent: 'Full CLI instructions' })));
+    node('p', {}, node('a', { href: 'https://github.com/danmestas/catalyst#cli-usage', target: '_blank', rel: 'noopener noreferrer', textContent: 'Full CLI instructions' })));
 }
 // Agents fetch pages shared with you as you: no viewer, no link token, just the credential.
 function agentReadGuide() {

@@ -1,0 +1,45 @@
+# Landing to trunk runs the full check suite, builds the Fossil wasm engine,
+# and deploys both Workers through scripts/deploy.sh with secrets from
+# Doppler. The DOPPLER_TOKEN secret lives in the production environment and
+# is only exposed to check-ins on trunk.
+on:
+  push:
+    branches: [trunk]
+jobs:
+  check:
+    timeout-minutes: 30
+    env:
+      RENDERED_COPY_BROWSER_QA: "1"
+      LIBRARY_TABLE_BROWSER_QA: "1"
+      AGENT_BROWSER_EXECUTABLE_PATH: "/usr/bin/google-chrome"
+    steps:
+      - run: npm ci
+      - run: npm run types
+      - run: npm run typecheck
+      - run: npm run test:go
+      - run: npm run build:wasm
+      - run: npm test
+      - run: npm exec --yes --package=agent-browser@0.39.4 -- node --test --test-concurrency=1 test/rendered-copy-browser.mjs test/rendered-copy-scope-browser.mjs test/viewer-toolbar-browser.mjs test/compact-library-browser.mjs test/clean-link-browser.mjs
+  deploy:
+    needs: [check]
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - run: npm ci
+      - run: npm run build:wasm
+      - run: |
+          set -eu
+          if ! doppler run -- sh scripts/deploy.sh > deploy.log 2>&1; then
+            cat deploy.log >&2
+            exit 1
+          fi
+          cat deploy.log
+          app_url=$(grep '^APP_URL=' deploy.log | cut -d= -f2-)
+          public_url=$(grep '^PUBLIC_URL=' deploy.log | cut -d= -f2-)
+          for i in 1 2 3 4 5; do
+            if curl -sSf "${app_url}/healthz" && curl -sSf "${public_url}/healthz"; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}

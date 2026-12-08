@@ -63,5 +63,5 @@ test('every deploy path blanks the expiration fault hooks: wrangler.jsonc, deplo
   for(const hook of ['TEST_EXPIRATION_FAULT','TEST_EXPIRATION_RETRY_MS','TEST_EXPIRATION_HOLD_REVISION','TEST_EXPIRATION_HOLD_MS','TEST_EXPIRATION_STATE','TEST_EXPIRATION_SETTLE_MS','TEST_EXPIRATION_ALARM_HOLD_MS'])
     assert.ok(script.includes(`--var '${hook}:'`),`deploy.sh blanks ${hook}`);
   // CI deploys only through deploy.sh, so it inherits those blanks.
-  assert.match(readFileSync(join(root,'.github/workflows/ci.yml'),'utf8'),/sh scripts\/deploy\.sh/,'CI deploys through deploy.sh');
+  assert.match(readFileSync(join(root,'ci/deploy.yml'),'utf8'),/sh scripts\/deploy\.sh/,'CI deploys through deploy.sh');
 });

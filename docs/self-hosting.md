@@ -54,8 +54,8 @@ Some rough examples:
 ### 1. Clone, build and test
 
 ```bash
-git clone https://github.com/danmestas/html-artifact-publisher
-cd html-artifact-publisher
+git clone https://github.com/danmestas/catalyst
+cd catalyst
 npm ci                 # also installs the pinned wasm-opt the build needs
 npm run build:wasm     # about 1.8 MB, 0.75 MB gzipped
 npm run typecheck && npm run test:go && npm test
@@ -133,7 +133,7 @@ To check public snapshots, open the test artifact as its owner, choose **Share â
 
 Fork the repository. With Doppler: create a Doppler **service token** for the `prd` config and add it to your fork as the GitHub Actions secret `DOPPLER_TOKEN` (`gh secret set DOPPLER_TOKEN`). From then on, every merge to `main` runs the tests, builds the engine, deploys the build that passed and checks `/healthz`. Until the secret exists, merges skip the deploy with a warning.
 
-Without Doppler, store the same variables as GitHub Actions secrets instead. Then change the *Deploy to Cloudflare* step in `.github/workflows/ci.yml` to pass them as `env:` and run `sh scripts/deploy.sh`.
+Without Doppler, store the same variables as CI secrets instead and update the deploy step in `ci/deploy.yml` to pass them as `env:` and run `sh scripts/deploy.sh`.
 
 ### 7. A custom domain (optional)
 
@@ -158,8 +158,8 @@ Set `PUBLIC_ORIGIN=https://pages.yourdomain.com` in the deployment environment a
 On each machine where an agent will publish, keep a checkout of this repository and **symlink** (rather than copy) the skills so each skill can resolve `scripts/publish-html.mjs` and `public/` from the checkout:
 
 ```bash
-checkout="$HOME/tools/html-artifact-publisher"
-git clone https://github.com/danmestas/html-artifact-publisher.git "$checkout"
+checkout="$HOME/tools/catalyst"
+git clone https://github.com/danmestas/catalyst.git "$checkout"
 mkdir -p ~/.claude/skills          # or your harness's skills folder: docs/agent-harnesses.md
 for skill in publish-html-page artifact-design artifact-runtime artifact-diagrams artifact-dataviz pikchr; do
   ln -s "$checkout/skills/$skill" "$HOME/.claude/skills/$skill"

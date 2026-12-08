@@ -1,6 +1,6 @@
 // Agent setup page: the copyable install prompt, derived from this instance's
 // origin, and clipboard helpers. No identity or credentials are ever stored.
-const REPO = 'https://github.com/danmestas/html-artifact-publisher';
+const REPO = 'https://github.com/danmestas/catalyst';
 const ZIP = `${REPO}/archive/refs/heads/main.zip`;
 
 export { REPO, ZIP };
@@ -27,7 +27,7 @@ CHECKOUT=""
 if valid_checkout "$candidate"; then CHECKOUT="$candidate"; fi
 if [ -z "$CHECKOUT" ] && valid_checkout "\${HTML_PUBLISHER_CHECKOUT:-}"; then CHECKOUT="$HTML_PUBLISHER_CHECKOUT"; fi
 if [ -z "$CHECKOUT" ]; then
-  echo "Cannot determine the html-artifact-publisher checkout." >&2
+  echo "Cannot determine the catalyst checkout." >&2
   echo "Install the skill as a symlink to the retained checkout, or set HTML_PUBLISHER_CHECKOUT to it." >&2
   echo "A copied skill does not contain scripts/ or public/ and cannot infer the checkout." >&2
   exit 1
@@ -42,7 +42,7 @@ echo "$CHECKOUT"`;
 // forcing, so existing files, directories and dangling symlinks survive.
 export function installCommands() {
   return `set -e
-checkout="$HOME/tools/html-artifact-publisher"
+checkout="$HOME/tools/catalyst"
 expected_origin="${REPO_GIT}"
 if [ -e "$checkout" ] || [ -L "$checkout" ]; then
   if [ ! -d "$checkout/.git" ]; then
@@ -87,7 +87,7 @@ export function installPrompt(origin) {
   return `Set up this instance's HTML publishing tools for me. Explain what you will change, and wait for my confirmation before installing anything.
 
 1. Read the instructions at ${origin}/llms.txt. Before executing anything from the repository below, inspect the instructions and scripts there first.
-2. Clone ${REPO} (or download ${ZIP} and extract it) into a dedicated local tools directory such as ~/tools/html-artifact-publisher — not an arbitrary workspace root, and not inside a project you are working on.
+2. Clone ${REPO} (or download ${ZIP} and extract it) into a dedicated local tools directory such as ~/tools/catalyst — not an arbitrary workspace root, and not inside a project you are working on.
 3. Install the skills you need from the repository's skills/ folder into your agent's skill directory: ~/.claude/skills for Claude Code, or the equivalent directory for your agent. Create that directory if needed. Prefer a per-skill symlink to the retained checkout (so updates flow through) over copying. Keep any existing installation and preserve unrelated skills, directories and symlinks. Do not overwrite or replace anything already there without asking me first; list what you skipped.
    Skills: publish-html-page (required), artifact-design, artifact-runtime, artifact-diagrams, artifact-dataviz, pikchr. self-host-publisher is optional; load it only when setting up a new instance.
 4. Keep that checkout in place. Installed skills run from the checkout: scripts/ (publish-html.mjs, pikchr.mjs) and public/ assets resolve relative to the repository, not to the skill's own folder. For a SYMLINKED skill, resolve it with readlink -f and strip the /skills/publish-html-page suffix, then verify the candidate holds scripts/publish-html.mjs, public/ and skills/publish-html-page before using it. For a COPIED skill, do not infer anything: ask me for the retained checkout path and use that explicitly. If neither yields a valid checkout, stop and tell me rather than guessing. Invoke the CLI by absolute path — node <checkout>/scripts/publish-html.mjs <absolute-file.html> — or cd <checkout> first and pass absolute artifact inputs. Teach me that location and exact command, and run node <checkout>/scripts/publish-html.mjs --help once to confirm it starts.

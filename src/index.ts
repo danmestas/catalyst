@@ -1,5 +1,5 @@
 /**
- * html-artifact-publisher — Cloudflare Worker
+ * Catalyst (html-artifact-publisher) — Cloudflare Worker
  *
  * Every artifact is a Fossil repository held by its own SQLite-backed
  * Durable Object (src/repo.ts). go-libfossil runs inside the object as wasm

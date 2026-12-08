@@ -1,0 +1,23 @@
+# Every check-in off trunk and every landing's merge: build the Fossil wasm
+# engine, run typecheck, Go tests, Worker end-to-end tests, and Chrome
+# browser regressions. A push to trunk runs the full suite in deploy.yml
+# before deploying to Cloudflare.
+on:
+  push:
+    branches-ignore: [trunk]
+  landing:
+jobs:
+  check:
+    timeout-minutes: 30
+    env:
+      RENDERED_COPY_BROWSER_QA: "1"
+      LIBRARY_TABLE_BROWSER_QA: "1"
+      AGENT_BROWSER_EXECUTABLE_PATH: "/usr/bin/google-chrome"
+    steps:
+      - run: npm ci
+      - run: npm run types
+      - run: npm run typecheck
+      - run: npm run test:go
+      - run: npm run build:wasm
+      - run: npm test
+      - run: npm exec --yes --package=agent-browser@0.39.4 -- node --test --test-concurrency=1 test/rendered-copy-browser.mjs test/rendered-copy-scope-browser.mjs test/viewer-toolbar-browser.mjs test/compact-library-browser.mjs test/clean-link-browser.mjs

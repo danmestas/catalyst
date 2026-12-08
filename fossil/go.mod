@@ -1,4 +1,4 @@
-module github.com/danmestas/html-artifact-publisher/fossil
+module catalyst/fossil
 
 go 1.27.3
 

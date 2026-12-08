@@ -7,7 +7,7 @@ import { CHECKOUT_RESOLVER, copyText, envExample, installCommands, installPrompt
 
 const root = new URL('..', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
-const REPO = 'https://github.com/danmestas/html-artifact-publisher';
+const REPO = 'https://github.com/danmestas/catalyst';
 const ZIP = `${REPO}/archive/refs/heads/main.zip`;
 
 test('agent setup page is a public app page that links its assets, llms.txt and the source download', () => {
@@ -137,7 +137,7 @@ test('a denied clipboard write selects the source contents instead', async () =>
 
 test('llms.txt describes publishing accurately and links setup, source and skills', () => {
   const text = read('public/llms.txt');
-  assert.match(text, /^# HTML Artifact Publisher/);
+  assert.match(text, /^# Catalyst/);
   assert.ok(text.includes('/agent-setup.html'), 'links the setup page');
   assert.ok(text.includes(REPO), 'links the source repository');
   assert.ok(text.includes(ZIP), 'links the downloadable source ZIP');
@@ -169,11 +169,11 @@ test('llms.txt stands alone without JavaScript and does not call the page machin
     'the prompt lives in a textarea filled by JS; llms.txt must not claim it is machine-readable');
   // Raw llms.txt carries its own runnable installation instructions.
   assert.match(text, /git clone "\$expected_origin"/);
-  assert.match(text, /expected_origin="https:\/\/github\.com\/danmestas\/html-artifact-publisher\.git"/);
+  assert.match(text, /expected_origin="https:\/\/github\.com\/danmestas\/catalyst\.git"/);
   assert.match(text, /mkdir -p "\$HOME\/\.claude\/skills"/);
   assert.match(text, /ln -s /);
   assert.match(text, /\[ -e "\$target" \] \|\| \[ -L "\$target" \]/);
-  assert.match(text, /\$HOME\/tools\/html-artifact-publisher/);
+  assert.match(text, /\$HOME\/tools\/catalyst/);
   for (const skill of SKILLS) assert.ok(text.includes(skill), `llms.txt installs ${skill}`);
   // Its fallback clone block matches the JS-generated one, including the guard.
   assert.match(text, /\[ ! -d "\$checkout\/\.git" \]/);
@@ -253,7 +253,7 @@ test('the full copied block clones once, preserves existing entries and refuses 
     writeFileSync(join(dir, 'gitconfig'), `[url "file://${fixture}"]\n\tinsteadOf = ${REPO}.git\n\tinsteadOf = ${REPO}\n[protocol "file"]\n\tallow = always\n`);
 
     const home = join(dir, 'home');
-    const checkout = join(home, 'tools', 'html-artifact-publisher');
+    const checkout = join(home, 'tools', 'catalyst');
     const run = script => spawnSync('sh', ['-c', script], { encoding: 'utf8', env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' } });
 
     // First run: clones, then links every skill. The people's HOME starts empty.
@@ -298,7 +298,7 @@ test('the full copied block clones once, preserves existing entries and refuses 
 
     // An unexpected destination is a safe, explicit failure — nothing overwritten.
     const otherHome = join(dir, 'other-home');
-    const occupied = join(otherHome, 'tools', 'html-artifact-publisher');
+    const occupied = join(otherHome, 'tools', 'catalyst');
     mkdirSync(occupied, { recursive: true });
     writeFileSync(join(occupied, 'precious.txt'), 'never overwrite');
     const blocked = run(installCommands().replaceAll('$HOME', otherHome));
@@ -308,7 +308,7 @@ test('the full copied block clones once, preserves existing entries and refuses 
 
     // A real, unrelated git repository at the destination is refused untouched.
     const unrelatedHome = join(dir, 'unrelated-home');
-    const unrelated = join(unrelatedHome, 'tools', 'html-artifact-publisher');
+    const unrelated = join(unrelatedHome, 'tools', 'catalyst');
     mkdirSync(unrelated, { recursive: true });
     git(['init', '-q', '-b', 'main', unrelated]);
     git(['-C', unrelated, 'remote', 'add', 'origin', 'https://example.test/not-this-repo.git']);
@@ -320,7 +320,7 @@ test('the full copied block clones once, preserves existing entries and refuses 
 
     // A checkout of this repository that lost the CLI or assets is refused.
     const incompleteHome = join(dir, 'incomplete-home');
-    const incomplete = join(incompleteHome, 'tools', 'html-artifact-publisher');
+    const incomplete = join(incompleteHome, 'tools', 'catalyst');
     mkdirSync(join(incomplete, 'skills', 'publish-html-page'), { recursive: true });
     git(['init', '-q', '-b', 'main', incomplete]);
     git(['-C', incomplete, 'remote', 'add', 'origin', REPO_GIT]);
@@ -402,7 +402,7 @@ test('checkout resolver handles symlinked and copied skill installs without gues
   const { spawnSync } = await import('node:child_process');
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'agent-setup-resolve-')));
   try {
-    const checkout = join(dir, 'tools', 'html-artifact-publisher');
+    const checkout = join(dir, 'tools', 'catalyst');
     mkdirSync(join(checkout, 'scripts'), { recursive: true });
     writeFileSync(join(checkout, 'scripts', 'publish-html.mjs'), '// fixture\n');
     mkdirSync(join(checkout, 'public'), { recursive: true });

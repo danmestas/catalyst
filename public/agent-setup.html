@@ -40,8 +40,8 @@
       <h2 id="download-title">Download the skills and CLI</h2>
       <p>The download contains the repository's source. It includes the skills in <code>skills/</code>, the CLI in <code>scripts/publish-html.mjs</code>, and the shared assets in <code>public/</code> that those scripts import.</p>
       <div class="setup-actions">
-        <a class="setup-button primary" href="https://github.com/danmestas/html-artifact-publisher/archive/refs/heads/main.zip" rel="noopener noreferrer">Download skills + CLI (.zip)</a>
-        <a class="setup-button" href="https://github.com/danmestas/html-artifact-publisher" rel="noopener noreferrer">View the source on GitHub</a>
+        <a class="setup-button primary" href="https://github.com/danmestas/catalyst/archive/refs/heads/main.zip" rel="noopener noreferrer">Download skills + CLI (.zip)</a>
+        <a class="setup-button" href="https://github.com/danmestas/catalyst" rel="noopener noreferrer">View the source on GitHub</a>
       </div>
       <p class="muted setup-note">This is a source bundle, not an installer. Unpack it into a tools directory, then point your agent at the skills inside <code>skills/</code>. Node.js 22 or newer is enough to publish; Go, TinyGo and a server deployment are not needed.</p>
     </section>
@@ -50,8 +50,8 @@
       <h2 id="clone-title">Or clone it</h2>
       <p>Cloning keeps the checkout easy to update later. The CLI and its assets live in that checkout, so keep it — and have the commands you run name it, as explained below.</p>
       <pre class="setup-code" id="clone-commands">set -e
-checkout="$HOME/tools/html-artifact-publisher"
-expected_origin="https://github.com/danmestas/html-artifact-publisher.git"
+checkout="$HOME/tools/catalyst"
+expected_origin="https://github.com/danmestas/catalyst.git"
 if [ -e "$checkout" ] || [ -L "$checkout" ]; then
   if [ ! -d "$checkout/.git" ]; then
     echo "Error: $checkout exists but is not a git checkout. Move it aside and rerun; nothing was changed." >&2
@@ -103,7 +103,7 @@ CHECKOUT=""
 if valid_checkout "$candidate"; then CHECKOUT="$candidate"; fi
 if [ -z "$CHECKOUT" ] && valid_checkout "${HTML_PUBLISHER_CHECKOUT:-}"; then CHECKOUT="$HTML_PUBLISHER_CHECKOUT"; fi
 if [ -z "$CHECKOUT" ]; then
-  echo "Cannot determine the html-artifact-publisher checkout." >&2
+  echo "Cannot determine the catalyst checkout." >&2
   echo "Install the skill as a symlink to the retained checkout, or set HTML_PUBLISHER_CHECKOUT to it." >&2
   echo "A copied skill does not contain scripts/ or public/ and cannot infer the checkout." >&2
   exit 1
@@ -142,7 +142,7 @@ export HTML_PUBLISHER_TOKEN="replace-with-your-personal-credential"</pre>
       <p class="muted">The same facts are available to any agent in <a href="/llms.txt">/llms.txt</a>, without a sign-in.</p>
     </section>
 
-    <p class="setup-foot"><a href="/agent-setup.html">Setup page</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/danmestas/html-artifact-publisher">Source</a></p>
+    <p class="setup-foot"><a href="/agent-setup.html">Setup page</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/danmestas/catalyst">Source</a></p>
   </main>
 </body>
 </html>

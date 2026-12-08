@@ -1,6 +1,6 @@
-# html-artifact-publisher
+# Catalyst
 
-A Cloudflare Worker that publishes HTML pages as private, versioned links. Every artifact is a [Fossil](https://fossil-scm.org) repository held by its own SQLite-backed Durable Object: each publish or update is a check-in, a page can have several files, pages can save their own edits and data, and the whole artifact can be cloned with `fossil clone`.
+A Cloudflare Worker that publishes HTML pages as private, versioned links (formerly `html-artifact-publisher`). Every artifact is a [Fossil](https://fossil-scm.org) repository held by its own SQLite-backed Durable Object: each publish or update is a check-in, a page can have several files, pages can save their own edits and data, and the whole artifact can be cloned with `fossil clone`.
 
 ```
 you run  →  publish-html.mjs page.html  →  https://<host>/v/<id>#<readToken>      share this
@@ -8,7 +8,7 @@ you run  →  publish-html.mjs page.html  →  https://<host>/v/<id>#<readToken>
                                            https://editor:<writeToken>@<host>/r/<id>   fossil clone
 ```
 
-The design, the spike that proved it and the alternatives that were set aside are written up in [the design document](https://claude.ai/artifact/Bf1cJt7wSt7iV9QAn2mst1).
+Canonical repository: [zeitforge.app/r/dmestas/catalyst](https://zeitforge.app/r/dmestas/catalyst). Read-only mirrors: [fossil.craftdesign.group/catalyst](https://fossil.craftdesign.group/catalyst) and [github.com/danmestas/catalyst](https://github.com/danmestas/catalyst).
 
 ## Run your own
 
@@ -145,7 +145,7 @@ node scripts/publish-html.mjs --title "My first artifact" my-page.html
 
 ## Deploying
 
-Merging a pull request into `main` deploys it. `.github/workflows/ci.yml` runs on every pull request and push: typecheck, Go unit tests, the TinyGo build and the end-to-end tests. On a push to `main` its `deploy` job deploys the very build that passed, then checks `/healthz`.
+Landing a branch onto `trunk` deploys it. `ci/test.yml` runs on every non-`trunk` check-in and landing: typecheck, Go unit tests, the TinyGo build, end-to-end tests, and browser regressions. On a push to `trunk`, `ci/deploy.yml` runs the full suite again and deploys the verified build, then checks `/healthz`.
 
 Secrets live in [Doppler](https://www.doppler.com). The deploy job reads them with `doppler run` and uploads the Worker's own secrets with the deploy itself (`wrangler deploy --secrets-file`), so a new version never runs without them. One-time setup:
 
@@ -160,7 +160,7 @@ Secrets live in [Doppler](https://www.doppler.com). The deploy job reads them wi
    - `NOTIFY_API_KEY` (optional; the notify key while `WAKE_SINK_KIND` is unset)
    - `WAKE_SINK_KIND`, `WAKE_SINK_URL`, `WAKE_SINK_SECRET` (optional; see [Wake sinks](#wake-sinks-optional))
    - Leave `TEST_MAIL_TRANSPORT` unset/empty. The production deploy script rejects it, checks owner/sender/origin configuration and uploads `OWNER_EMAIL` with the bearer secret. No privileged email is checked into production configuration.
-2. Create a Doppler service token for that config, and add it to the GitHub repository as the secret `DOPPLER_TOKEN` (until it exists, merges skip the deploy with a warning), under an environment named `production` (or as a repository secret). Environment protection rules, if you add any, gate every deploy.
+2. Create a Doppler service token for that config, and add it to the repository's `production` CI environment as `DOPPLER_TOKEN`. Environment protection rules gate every deploy to `trunk`.
 3. For a custom domain, add a `routes` entry to `wrangler.jsonc`; otherwise the Worker is served on `workers.dev`.
 
 To deploy by hand with the same secrets: `npm run build:wasm && npm run deploy:prod`. Prefer merging and letting CI deploy: CI builds the engine the same way every time. `deploy.sh` refuses an engine over the size budget.
