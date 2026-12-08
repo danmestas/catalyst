@@ -1,5 +1,3 @@
-import { encodeFiles, readFileList, withBlobs } from './client.js';
-import { isBlob } from './blobs.js';
 import { iconSvg, resolveIcon } from './icons.js';
 import { safeReturnTo } from './auth-return.js';
 import { PAGE_SIZES, readPaging, readLayout, pageRange, pageNumbers, pageForSize, validJump, listContext, resetPage, restoreListPage } from './library-paging.js';
@@ -7,8 +5,14 @@ import {
   snippetParts, snippetPath, matchReason, termsNote, statusNote, coverageNote,
   readSort, readSortState, sortAfterQuery, urlSort, expiryLabel, expirySoon,
 } from './library-search.js';
+import {
+  $, button, dateText, dateTimeText, empty, exactDateText, initials,
+  message, node, relativeDate, timeZoneName,
+} from './library/dom.js';
+import { createSearchIndexBackfill } from './library/backfill.js';
+import { createAdminViews } from './library/admin.js';
+import { createLibraryModals } from './library/modals.js';
 
-const $ = id => document.getElementById(id);
 const BATCH = 12;          // artifacts and publications load this many at a time: divides evenly at 4, 3 and 2 columns
 const EVENT_BATCH = 25;
 const LOGIN_MINUTES = 60;  // how long a sign-in link works; the server's LOGIN_TTL says the same
@@ -33,8 +37,6 @@ const KIND_LABELS = { all: 'Everything', artifacts: 'Artifacts', people: 'People
 let user = null;
 let people = [];
 let loadSequence = 0;
-let dialogSequence = 0;
-let dialogFocus = null;
 let nextCursor = null;   // where the next batch of the current list starts, or null at the end
 let shownCount = 0;
 let toastTimer;
@@ -47,7 +49,6 @@ let loginChallenge = '';  // 64-hex, generated before the request so the emailed
 let loginReturnIsArtifact = false;  // copy only; the server stores and returns the real destination
 let resendTimer;
 let activityEvents = [];
-let publicationCleanupResult = '';
 let recentItems = [];   // Real artifacts from the authorized recent query, memory only.
 let recentRequest = 0;
 let accountId = null;   // The signed-in account these in-memory caches belong to.
@@ -106,52 +107,10 @@ window.addEventListener('hashchange', () => {
   if (captureLoginLink()) { message('login-feedback'); showLogin(); }
 });
 
-function node(tag, props = {}, ...children) {
-  const n = Object.assign(document.createElement(tag), props);
-  n.append(...children.filter(c => c != null));
-  return n;
-}
-function button(text, action, className = '') {
-  const b = node('button', { type: 'button', textContent: text, className });
-  b.addEventListener('click', action);
-  return b;
-}
-function message(id, text = '', tone = 'info') {
-  $(id).textContent = text;
-  $(id).hidden = !text;
-  $(id).classList.toggle('is-error', !!text && tone === 'error');
-}
-const initials = s => String(s || '').split(/[\s.@_-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
 function notify(text) {
   message('toast', text);
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000);
-}
-function dateText(value) {
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? 'Unknown date' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-}
-// Expiration is stored as UTC and shown in the browser's zone, with the zone named.
-function dateTimeText(value) {
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? 'Unknown date' : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-const timeZoneName = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
-function localDateTimeValue(value) {
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = n => String(n).padStart(2, '0');
-  // Seconds are kept so saving an untouched prefilled value cannot round them
-  // away; the input carries step="1" to accept them.
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-function relativeDate(value) {
-  const ms = Date.now() - new Date(value).getTime();
-  if (!Number.isFinite(ms)) return 'Unknown date';
-  if (ms < 60000) return 'Just now';
-  if (ms < 3600000) return `${Math.floor(ms / 60000)}m ago`;
-  if (ms < 86400000) return `${Math.floor(ms / 3600000)}h ago`;
-  return dateText(value);
 }
 function savePreferences() {
   try {
@@ -219,7 +178,7 @@ function resetAccountCaches() {
   clearPreviews();
   people = [];
   activityEvents = [];
-  publicationCleanupResult = '';
+  adminViews.reset();
   recentItems = [];
   recentLoaded = false;
   nextCursor = null;
@@ -727,93 +686,12 @@ function renderCoverage(coverage) {
 // this panel, a build starts only from its button, and polling stops as soon
 // as the panel closes, the view changes, or the account does. No state is
 // stored in the browser.
-let searchIndexTimer;
-let searchIndexRequest = 0;
-const searchIndexPanelOpen = () => user?.role === 'owner' && state.view === 'admin' && $('search-index-panel').open;
-function hideSearchIndexPanel() {
-  stopSearchIndexPolling();
-  $('search-index-panel').hidden = true;
-  $('search-index-panel').open = false;
-}
-function stopSearchIndexPolling() {
-  clearTimeout(searchIndexTimer);
-  searchIndexTimer = undefined;
-  ++searchIndexRequest;
-}
-function setSearchIndexStatus(text) {
-  $('search-index-status').textContent = text;
-}
-function searchIndexProgress(status) {
-  const processed = Number(status?.processed) || 0;
-  const remaining = Number(status?.remaining) || 0;
-  const failed = Number(status?.failed) || 0;
-  const total = processed + remaining + failed;
-  if (status?.status === 'running') return `Building: ${processed} of ${total} done${failed ? `, ${failed} failed` : ''}. You can leave this page; the work continues.`;
-  if (status?.status === 'complete') return `Complete: ${processed} artifact${processed === 1 ? '' : 's'} indexed.`;
-  if (status?.status === 'error') return `${failed} artifact${failed === 1 ? '' : 's'} could not be indexed. Start again to retry ${failed === 1 ? 'it' : 'them'}.`;
-  return 'Not started. Artifacts published before content search existed are not searched until the index is built.';
-}
-// Read the progress the owner may see. A failed read leaves the last line in
-// place rather than claiming a state the server did not confirm.
-async function readSearchIndexStatus() {
-  if (!searchIndexPanelOpen()) return null;
-  const request = ++searchIndexRequest;
-  const epoch = accountEpoch;
-  const current = () => epoch === accountEpoch && request === searchIndexRequest && searchIndexPanelOpen();
-  let status;
-  try { status = await api('/api/admin/search-index'); }
-  catch (err) { if (!current()) return null; throw err; }
-  if (!current()) return null;
-  setSearchIndexStatus(searchIndexProgress(status));
-  $('search-index-start').textContent = status?.status === 'running' ? 'Build in progress' : status?.status === 'complete' ? 'Build again' : status?.status === 'error' ? 'Start again' : 'Build content search index';
-  $('search-index-start').disabled = status?.status === 'running';
-  return status;
-}
-// Poll only while the panel is open and a build is running. Each poll waits
-// for its own answer before scheduling the next, so a slow server never stacks
-// requests; the interval is deliberately unhurried.
-function scheduleSearchIndexPoll() {
-  clearTimeout(searchIndexTimer);
-  searchIndexTimer = setTimeout(async () => {
-    if (!searchIndexPanelOpen()) return;
-    try {
-      const status = await readSearchIndexStatus();
-      if (!status) return;
-      if (status.status === 'running') scheduleSearchIndexPoll(); else stopSearchIndexPolling();
-    } catch { stopSearchIndexPolling(); }
-  }, 4000);
-}
-async function showSearchIndexPanel() {
-  if (user?.role !== 'owner' || state.view !== 'admin') return;
-  stopSearchIndexPolling();
-  try {
-    const status = await readSearchIndexStatus();
-    if (status?.status === 'running') scheduleSearchIndexPoll();
-  } catch (err) { setSearchIndexStatus(`Could not read the index status. ${err.message}`); }
-}
-$('search-index-panel')?.addEventListener('toggle', () => {
-  if (searchIndexPanelOpen()) showSearchIndexPanel();
-  else stopSearchIndexPolling();
+const searchIndexBackfill = createSearchIndexBackfill({
+  api,
+  isOwnerAdminView: () => user?.role === 'owner' && state.view === 'admin',
+  getEpoch: () => accountEpoch,
 });
-$('search-index-start')?.addEventListener('click', async () => {
-  if (!searchIndexPanelOpen()) return;
-  stopSearchIndexPolling();
-  const epoch = accountEpoch;
-  const request = ++searchIndexRequest;
-  const current = () => epoch === accountEpoch && request === searchIndexRequest && searchIndexPanelOpen();
-  $('search-index-start').disabled = true;
-  try {
-    const status = await api('/api/admin/search-index', { method: 'POST', body: {} });
-    if (!current()) return;
-    setSearchIndexStatus(searchIndexProgress(status));
-    $('search-index-start').textContent = 'Build in progress';
-    scheduleSearchIndexPoll();
-  } catch (err) {
-    if (!current()) return;
-    setSearchIndexStatus(`Could not start the build. ${err.message}`);
-    $('search-index-start').disabled = false;
-  }
-});
+const hideSearchIndexPanel = () => searchIndexBackfill.hide();
 
 document.querySelectorAll('[data-layout]').forEach(b => b.addEventListener('click', () => {
   if (layout === b.dataset.layout) return;
@@ -1065,9 +943,6 @@ async function showApp() {
   await loadPage();
   loadRecent();
   focusSearchFragment();
-}
-function empty(title, text) {
-  return node('div', { className: 'empty' }, node('h2', { textContent: title }), node('p', { textContent: text }));
 }
 // Points a search at Archived without assuming the reader may open it there:
 // the link is a navigation, not a claim about what it will find.
@@ -1558,11 +1433,6 @@ function sharingSummary(item) {
   if (pendingCount) summary.append(node('span', { className: 'sharing-pending', textContent: `${pendingCount} pending` }));
   return summary;
 }
-function exactDateText(value) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown date';
-  return `${dateTimeText(value)} (${timeZoneName()}) · ${date.toISOString()}`;
-}
 function openArtifactDetails(item) {
   const details = node('dl', { className: 'details-grid' });
   for (const [label, value] of [['Owner', mine(item) ? 'You' : item.ownerName || 'Instance owner'],
@@ -1658,687 +1528,55 @@ function artifactEntries(items, inventory, grid) {
   }
   return out;
 }
-function publicationUrl(value) {
-  try {
-    const url = new URL(value);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
-  } catch { return null; }
-}
-function publicationSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return 'Unknown size';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-// What an exporter error means for the person, and what to do. The raw reason stays as detail.
-const PUBLISH_HELP = 'https://github.com/danmestas/catalyst/blob/main/docs/self-hosting.md#public-snapshots-and-collaboration';
-function publicationAdvice(error) {
-  const e = String(error || '');
-  if (/non-local .* resource/.test(e)) return 'The page loads something from another site: a script, style, image or font. Public pages cannot reach other sites. Bundle that file in the version and use a relative path.';
-  if (/bare module import/.test(e)) return 'The page imports a module by bare name. Bundle the module and import it by a relative path.';
-  if (/root-relative/.test(e)) return 'The page loads a file by a root-relative path starting with “/”. Use a document-relative path instead.';
-  if (/private artifact runtime/.test(e)) return 'The page uses window.artifact, which public copies do not have. Remove that dependency, or keep the artifact private.';
-  if (/frame or object/.test(e)) return 'The page embeds another page in a frame. Public pages cannot; include that content directly.';
-  if (/missing (script|stylesheet|files)|Source blob is missing/.test(e)) return 'A file the page references is not in this version. Add it and publish again.';
-  if (/no HTML document/.test(e)) return 'This version has no HTML page to publish.';
-  if (/diagram/.test(e)) return 'A diagram on the page could not be rendered. Fix the diagram source and publish again.';
-  if (/exceeds/.test(e)) return 'The prepared copy is over the 250 MiB limit. Remove or shrink large files and publish again.';
-  if (/cancelled|timed out/.test(e)) return 'Publishing was interrupted before it finished. Publish again.';
-  return 'Publishing failed. The reason is below.';
-}
-function openPublication(item) {
-  const version = String(item.checkin || '');
-  const actions = node('div', { className: 'manage-actions' },
-    node('a', { className: 'button-link', href: `${viewerUrl({ id: item.artifactId })}#@${encodeURIComponent(version)}`, textContent: 'View source version' }));
-  if (item.status !== 'deleted') actions.append(button(item.status === 'live' ? 'Unpublish…' : 'Remove publication…', () => openUnpublish(item), 'danger'));
-  openDialog(item.title || 'Untitled artifact', actions);
-}
-function renderPublications(publications, append = false) {
-  const notice = node('p', { className: 'notice', textContent: 'Public files are independent copies. Deleting or expiring a private source does not unpublish them. Use this screen to unpublish a link and delete its copied files; the original artifact and its history stay untouched.' });
-  const feedback = node('p', { className: 'notice', role: 'status', textContent: publicationCleanupResult, hidden: !publicationCleanupResult });
-  if (!publications.length && !append) {
-    $('content').replaceChildren(notice, feedback, empty('No published links yet', 'Public copies published from an artifact’s viewer will appear here.'));
-    return;
-  }
-  const list = append ? $('content').querySelector('.publication-list') : node('div', { className: 'record-list publication-list', role: 'list' });
-  if (!list) return;
-  for (const item of publications) {
-    const title = item.title || 'Untitled artifact';
-    const version = String(item.checkin || '');
-    const status = node('span', { className: `badge publication-status ${item.status === 'failed' ? 'publication-failed' : ''}`, textContent: { building: 'Building', live: 'Live', failed: 'Failed', deleted: 'Unpublished' }[item.status] || 'Unavailable' });
-    const details = node('div', { className: 'publication-details' },
-      node('h2', { textContent: title }), status,
-      node('div', { className: 'publication-meta' },
-        node('span', {}, 'Source version ', node('code', { textContent: version ? version.slice(0, 12) : 'Unknown', title: version })),
-        node('span', { textContent: `${item.files} file${item.files === 1 ? '' : 's'} · ${publicationSize(item.bytes)}` }),
-        node('time', { dateTime: item.createdAt, textContent: `Published ${dateText(item.createdAt)}`, title: item.createdAt })),
-      user.role === 'owner' ? node('p', { className: 'publication-owner', textContent: `Owner: ${item.ownerName || item.ownerId}` }) : null);
-    const more = button('⋯', () => openPublication(item), 'icon-button artifact-menu');
-    more.setAttribute('aria-label', `Actions for ${title}`);
-    const actions = node('div', { className: 'record-actions' }, more);
-    const url = item.status === 'live' ? publicationUrl(item.url) : null;
-    if (url) {
-      details.append(node('a', { className: 'publication-url', href: url, target: '_blank', rel: 'noopener noreferrer', textContent: url, ariaLabel: `Open public link for ${title}` }));
-      const copy = button('Copy public link', async () => {
-        copy.disabled = true;
-        try { await navigator.clipboard.writeText(url); notify('Public link copied.'); }
-        catch { notify('Clipboard unavailable. Select and copy the public link.'); }
-        finally { copy.disabled = false; }
-      });
-      actions.prepend(copy);
-    } else {
-      details.append(node('p', { className: 'publication-hint', textContent: item.status === 'building' ? 'Preparing copied files. Refresh to check progress.' : item.status === 'failed' ? 'Publishing failed. No public link is available.' : item.status === 'deleted' ? 'This public link has been unpublished.' : 'No public link is available.' }));
-    }
-    if (item.status === 'failed' && item.error) {
-      details.append(node('div', { className: 'error' }, node('p', { textContent: publicationAdvice(item.error) }),
-        node('details', {}, node('summary', { textContent: 'What the exporter said' }), node('code', { textContent: item.error })),
-        node('a', { href: PUBLISH_HELP, target: '_blank', rel: 'noopener noreferrer', textContent: 'How public copies work' })));
-    }
-    list.append(node('article', { className: 'record publication-record', role: 'listitem' }, details, actions));
-  }
-  if (append) return;
-  const refresh = button('Refresh published links', loadPage);
-  $('content').replaceChildren(notice, feedback, list, node('div', { className: 'actions' }, refresh));
-}
-function openUnpublish(item) {
-  const live = item.status === 'live';
-  confirmAction(live ? 'Unpublish this public link?' : 'Remove this publication?',
-    live ? `Unpublish “${item.title || 'Untitled artifact'}” and delete its copied public files? The public link will stop working. The original artifact and its history stay untouched. Copies already downloaded by others cannot be recalled.`
-      : `Remove the ${item.status} publication for “${item.title || 'Untitled artifact'}” and delete any copied public files? The original artifact and its history stay untouched.`,
-    live ? 'Unpublish and delete copied files' : 'Remove publication', async () => {
-      await api(`/api/publications/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      notify('Publication removed. The public link is unavailable; the original artifact and history are unchanged.');
-    }, true);
-}
-function openPublicationCleanup() {
-  if (user?.role !== 'owner') return;
-  confirmAction('Clean up unpublished files?', 'Delete leftover copied files from failed or unpublished records, and builds older than one hour. Live public snapshots are never deleted. Original artifacts and their history stay untouched.', 'Clean up unpublished files', async () => {
-    const result = await api('/api/publications/cleanup', { method: 'POST', body: {} });
-    publicationCleanupResult = `Cleaned ${result.cleaned} publication${result.cleaned === 1 ? '' : 's'}.${result.remaining ? ' More publication records remain to check. Run cleanup again to continue.' : ' Cleanup complete.'}`;
-    notify(publicationCleanupResult);
-  });
-}
-function renderPeople(users) {
-  if (!users.length) return $('content').replaceChildren(empty('No matching people', 'Try a different name or email, or clear your search.'));
-  const members = users.filter(p => p.role === 'owner' || p.status === 'active');
-  const invited = users.filter(p => p.role !== 'owner' && p.status === 'invited');
-  const suspended = users.filter(p => p.role !== 'owner' && p.status === 'disabled');
-  const groups = [['Members', members], ['Invitations', invited], ['Suspended', suspended]].filter(([, list]) => list.length);
-  $('content').replaceChildren(...groups.map(([name, list]) => node('section', { className: 'people-group' },
-    node('h2', { className: 'group-head' }, name, node('small', { textContent: String(list.length) })),
-    node('div', { className: 'record-list' }, ...list.map(personRow)))));
-}
-function personName(p) { return p.name && p.name !== p.email ? p.name : ''; }
-function minutesLeft(seconds) { return `${Math.max(1, Math.ceil(seconds / 60))} min`; }
-function inviteLinkState(p) {
-  if (!p.inviteExpiresAt) return 'link expired';
-  const left = (new Date(p.inviteExpiresAt).getTime() - Date.now()) / 1000;
-  return left > 0 ? `link expires in ${minutesLeft(left)}` : 'link expired';
-}
-function personArtifacts(p) {
-  const count = p.artifactCount;
-  return node('a', { className: 'person-artifacts',
-    href: '/?' + new URLSearchParams({ view: 'admin', ownerId: p.id }),
-    textContent: Number.isFinite(count) ? `View ${count} artifact${count === 1 ? '' : 's'}` : 'View artifacts',
-    ariaLabel: `View artifacts owned by ${personName(p) || p.email}` });
-}
-function personRow(p) {
-  const owner = p.role === 'owner', invited = p.status === 'invited', suspended = p.status === 'disabled';
-  const name = personName(p);
-  const detail = [name ? p.email : '', invited ? `${p.createdAt ? `Invitation sent ${dateText(p.createdAt)}` : 'Invitation pending'} · ${inviteLinkState(p)}` : ''].filter(Boolean).join(' · ');
-  const row = node('div', { className: `record person${suspended ? ' is-suspended' : ''}` },
-    node('span', { className: 'avatar', ariaHidden: 'true', textContent: initials(name || p.email) }),
-    node('div', { className: 'identity' }, node('strong', { textContent: name || p.email }), detail ? node('small', { textContent: detail }) : null),
-    node('span', { className: `state ${owner ? 'owner' : invited ? 'invited' : suspended ? 'disabled' : 'active'}`, textContent: owner ? 'Instance owner' : invited ? 'Invited · not yet signed in' : suspended ? 'Suspended' : 'Active' }));
-  row.dataset.personId = p.id;
-  if (!invited) row.querySelector('.identity').append(node('small', { className: 'person-signin', textContent: p.lastSignInAt ? `Last sign-in ${dateTimeText(p.lastSignInAt)}` : 'No recorded sign-in' }));
-  const actions = node('div', { className: 'record-actions' });
-  if (!invited) actions.append(personArtifacts(p));
-  if (!owner) {
-    if (invited) {
-      const resend = button(p.resendAfter > 0 ? `Resend in ${minutesLeft(p.resendAfter)}` : 'Resend', () => resendInvitation(p), 'linkish');
-      resend.disabled = p.resendAfter > 0;
-      if (p.resendAfter > 0) resend.title = 'A link was sent recently. Wait before sending another.';
-      actions.append(resend, button('Withdraw', () => withdrawInvitation(p), 'linkish'));
-    }
-    const more = button('⋯', () => openPerson(p), 'icon-button');
-    more.setAttribute('aria-label', `Actions for ${name || p.email}`);
-    actions.append(more);
-  }
-  if (actions.childElementCount) row.append(actions);
-  return row;
-}
-function resendInvitation(p) {
-  if (p.resendAfter > 0) return notify(`A link went to ${p.email} recently. Resend in ${minutesLeft(p.resendAfter)}.`);
-  confirmAction('Resend invitation?', `Send a fresh invitation to ${p.email}?`, 'Send invitation', async () => {
-    await api('/api/invitations', { method: 'POST', body: { email: p.email, name: personName(p) } });
-    notify('Invitation sent.');
-  });
-}
-function withdrawInvitation(p) {
-  confirmAction('Withdraw invitation?', `${p.email} will be removed and their sign-in link will stop working. You can invite them again later.`, 'Withdraw invitation', async () => {
-    await api(`/api/people/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
-    notify('Invitation withdrawn.');
-  }, true);
-}
-function openPerson(p) {
-  const invited = p.status === 'invited', suspended = p.status === 'disabled';
-  const details = node('dl', { className: 'details-grid' });
-  for (const [label, value] of [['Email', p.email], ['Status', invited ? 'Invited, not yet signed in' : suspended ? 'Suspended' : 'Active member'],
-    ['Artifacts', Number.isFinite(p.artifactCount) ? `${p.artifactCount} current, including archived` : 'See inventory'],
-    ['Last sign-in', p.lastSignInAt ? dateTimeText(p.lastSignInAt) : 'No recorded sign-in']]) {
-    details.append(node('dt', { textContent: label }), node('dd', { textContent: value }));
-  }
-  const actions = node('div', { className: 'manage-actions' });
-  if (!invited) actions.append(personArtifacts(p));
-  if (invited) actions.append(button('Resend invitation', () => resendInvitation(p)), button('Withdraw invitation', () => withdrawInvitation(p)));
-  actions.append(button(suspended ? 'Reactivate account' : 'Suspend account', () => openSuspend(p), suspended ? '' : 'danger'));
-  openDialog(personName(p) || p.email, details, actions);
-}
-// Each audit row as a sentence. The audit keeps the actor; artifact and account targets when recorded.
-const EVENT_KIND = { publish: 'artifacts', delete: 'artifacts', expired: 'artifacts', 'rotate-comment-link': 'artifacts', 'rotate-clean-link': 'artifacts', 'revoke-clean-link': 'artifacts', archive: 'artifacts', restore: 'artifacts', rename: 'artifacts', transfer: 'artifacts', sharing_change: 'artifacts', expiration: 'artifacts', invite: 'people', invite_withdrawn: 'people', account_disabled: 'people', account_active: 'people', credential_create: 'credentials', credential_revoke: 'credentials', sign_in: 'sign-ins' };
-const EVENT_GLYPH = { artifacts: '▤', people: '✉', credentials: '⚿', 'sign-ins': '→', account_disabled: '⊘', account_active: '✓' };
-function eventSentence(e) {
-  const artifact = e.artifactId && !['delete','expired'].includes(e.action) ? node('a', { href: viewerUrl({ id: e.artifactId }), textContent: e.artifactTitle || 'an artifact' }) : (e.artifactTitle || 'an artifact');
-  const target = e.target || '';
-  if (e.action === 'expiration') {
-    if (e.details && Object.hasOwn(e.details, 'expiresAt')) {
-      if (e.details.expiresAt === null) return ['removed the expiration of ', artifact];
-      if (!Number.isNaN(new Date(e.details.expiresAt).getTime())) return ['set the expiration of ', artifact, ' to ', dateTimeText(e.details.expiresAt)];
-    }
-    return ['changed the expiration of ', artifact, ' (deadline not recorded)'];
-  }
-  const verbs = {
-    publish: ['published ', artifact], delete: ['deleted ', artifact], expired: ['expired ', artifact, ' and moved it to the recycle bin'], delete_forever: ['deleted forever ', artifact], bin_restore: ['restored ', artifact, ' from the recycle bin'], dormant: ['made ', artifact, ' dormant after it went quiet'], woke: ['woke ', artifact], wake_failed: ['could not wake ', artifact, ': its archive did not restore'], dormancy_report: ['ran the dormancy pass'], purged: ['purged ', artifact, ' from the recycle bin after 30 days'],
-    'rotate-comment-link': ['rotated the comment link for ', artifact],
-    'rotate-clean-link': ['created or rotated the clean read link for ', artifact],
-    'revoke-clean-link': ['disabled the clean read link for ', artifact],
-    invite: ['invited ', target || 'someone'], invite_withdrawn: ['withdrew the invitation to ', target || 'someone'], archive: ['archived ', artifact], restore: ['restored ', artifact], rename: ['renamed ', artifact],
-    transfer: ['transferred ', artifact], sharing_change: ['changed who can open ', artifact], expiration: ['changed the expiration of ', artifact], sign_in: ['signed in'],
-    account_disabled: ['suspended ', target || 'an account'], account_active: ['reactivated ', target || 'an account'],
-    credential_create: ['created an API credential'], credential_revoke: ['revoked an API credential'],
-  };
-  return verbs[e.action] || [String(e.action || '').replaceAll('_', ' ')];
-}
-function dayLabel(value) {
-  const d = new Date(value), today = new Date();
-  if (Number.isNaN(d.getTime())) return 'Unknown date';
-  const days = Math.floor((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
-  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-}
-function renderActivity() {
-  const events = activityEvents;
-  const filter = node('div', { className: 'event-filter', role: 'group', ariaLabel: 'Show' }, ...Object.entries(KIND_LABELS).map(([kind, label]) => {
-    const b = button(label, () => { if (state.kind === kind) return; state.kind = kind; resetPagination(); writeUrl(); loadPage(); });
-    b.setAttribute('aria-pressed', String(state.kind === kind));
-    return b;
-  }));
-  const noun = state.kind === 'all' ? 'event' : `${KIND_LABELS[state.kind].toLowerCase().replace(/s$/, '')} event`;
-  $('pagination').hidden = !nextCursor;
-  $('more').hidden = !nextCursor;
-  $('more').textContent = 'Show older events';
-  $('shown').textContent = `${events.length} ${noun}${events.length === 1 ? '' : 's'} shown`;
-  if (!events.length) {
-    $('result-status').textContent = 'No events';
-    const searching = state.q || state.kind !== 'all';
-    return $('content').replaceChildren(filter, empty(searching ? 'No matching activity' : 'No activity yet', searching ? 'Try a different person or artifact, change the event kind, or clear your filters.' : 'Artifact changes, invitations, account changes and sign-ins will appear here.'));
-  }
-  const shown = events;
-  const out = [filter];
-  let day = '', list = null;
-  for (const e of shown) {
-    const label = dayLabel(e.createdAt);
-    if (label !== day) {
-      day = label;
-      out.push(node('h2', { className: 'day-head', textContent: label }));
-      list = node('div', { className: 'record-list', role: 'list' });
-      out.push(list);
-    }
-    const kind = EVENT_KIND[e.action] || 'artifacts';
-    const entry = node('div', { className: `event${kind === 'sign-ins' ? ' quiet' : ''}`, role: 'listitem' },
-      node('span', { className: 'ico', ariaHidden: 'true', textContent: EVENT_GLYPH[e.action] || EVENT_GLYPH[kind] }),
-      node('span', {}, node('strong', { textContent: e.actorName || (e.action === 'expired' ? 'System' : 'Account') }), ' ', ...eventSentence(e)),
-      node('time', { dateTime: e.createdAt, textContent: relativeDate(e.createdAt), title: new Date(e.createdAt).toLocaleString() }));
-    entry.dataset.action = e.action;
-    list.append(entry);
-  }
-  $('content').replaceChildren(...out);
-  $('result-status').textContent = `${events.length}${nextCursor ? '+' : ''} ${noun}${events.length === 1 && !nextCursor ? '' : 's'} · newest first`;
-}
-function cliSetupGuide() {
-  const commands = [
-    'git clone https://github.com/danmestas/catalyst.git',
-    'cd catalyst',
-    `export HTML_PUBLISHER_URL=${JSON.stringify(location.origin)}`,
-    'export HTML_PUBLISHER_TOKEN="<your-personal-credential>"',
-    'node scripts/publish-html.mjs --title "My artifact" page.html',
-  ].join('\n');
-  const copy = button('Copy setup example', async () => {
-    try { await navigator.clipboard.writeText(commands); notify('Setup example copied. Replace the credential placeholder locally.'); }
-    catch { notify('Clipboard unavailable. Select and copy the setup example.'); }
-  });
-  return node('section', { className: 'cli-guide' },
-    node('h2', { textContent: 'Publish from your terminal' }),
-    node('p', { className: 'muted', textContent: 'Use Node.js 22 or newer. Replace the placeholder with your personal credential and page.html with your file. Publishing does not require Go or TinyGo.' }),
-    node('pre', {}, node('code', { textContent: commands })), copy,
-    node('p', {}, node('a', { href: 'https://github.com/danmestas/catalyst/blob/main/docs/cli.md', target: '_blank', rel: 'noopener noreferrer', textContent: 'Full CLI instructions' })));
-}
-// Agents fetch pages shared with you as you: no viewer, no link token, just the credential.
-function agentReadGuide() {
-  const commands = [
-    'export HAP_TOKEN="<your-read-only-credential>"',
-    `curl -fsS -H "Authorization: Bearer $HAP_TOKEN" \\`,
-    `  ${JSON.stringify(`${location.origin}/api/artifacts/<id>/files/index.html`)}`,
-  ].join('\n');
-  const copy = button('Copy agent example', async () => {
-    try { await navigator.clipboard.writeText(commands); notify('Agent example copied. Replace the placeholders locally.'); }
-    catch { notify('Clipboard unavailable. Select and copy the agent example.'); }
-  });
-  return node('section', { className: 'cli-guide' },
-    node('h2', { textContent: 'Let your agents read pages shared with you' }),
-    node('p', { className: 'muted', textContent: 'Create a read-only credential and give it to your agent as an environment variable. The agent can then read any page shared with your account, using the ID from the page address (/v/<id>). It cannot publish, comment or change anything. Revoke it here at any time.' }),
-    node('pre', {}, node('code', { textContent: commands })), copy,
-    node('p', {}, node('a', { href: '/llms.txt', target: '_blank', rel: 'noopener', textContent: 'Agent instructions (llms.txt)' })));
-}
-function renderCredentials(credentials) {
-  if (!credentials.length) return $('content').replaceChildren(empty('Publish or read as yourself', 'Create a named API credential for your CLI or your agents. The secret is displayed only once.'), cliSetupGuide(), agentReadGuide());
-  const list = node('div', { className: 'record-list' });
-  for (const c of credentials) list.append(node('div', { className: 'record' },
-    node('div', { className: 'identity' }, node('strong', { textContent: c.name }), node('small', { textContent: `${c.access === 'read' ? 'Read only' : 'Full access'} · Created ${dateText(c.createdAt)}` })),
-    button('Revoke', () => confirmAction('Revoke credential?', `Any CLI using “${c.name}” will lose access immediately. This cannot be undone.`, 'Revoke credential', async () => {
-      await api(`/api/credentials/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
-      notify('Credential revoked.');
-    }, true))));
-  $('content').replaceChildren(list, cliSetupGuide(), agentReadGuide());
-}
 
-function openDialog(title, ...children) {
-  const alreadyOpen = $('dialog').open;
-  if (!alreadyOpen) dialogFocus = document.activeElement;
-  ++dialogSequence;
-  $('dialog-title').textContent = title;
-  $('dialog-body').replaceChildren(...children);
-  message('dialog-error');
-  if (!alreadyOpen) $('dialog').showModal();
-  else $('dialog-close').focus();
-  return dialogSequence;
-}
-function finishDialogClose() {
-  // Native close events are queued. Never clear a reopened dialog or clean twice.
-  if ($('dialog').open || dialogFocus === null) return;
-  ++dialogSequence;
-  $('dialog-body').replaceChildren(); // Includes any one-time credential.
-  message('dialog-error');
-  const focus = dialogFocus;
-  dialogFocus = null;
-  if (focus.isConnected) focus.focus();
-  else $('main').focus();
-}
-function closeDialog() {
-  $('dialog').close();
-  finishDialogClose(); // Explicit closes remove secrets synchronously.
-}
-$('dialog-close').addEventListener('click', closeDialog);
-$('dialog').addEventListener('close', finishDialogClose);
-async function dialogTask(action, { close = true, reload = true } = {}) {
-  const seq = dialogSequence, epoch = accountEpoch;
-  const controls = [...$('dialog-body').querySelectorAll('button,input,select')];
-  const states = controls.map(c => c.disabled);
-  controls.forEach(c => { c.disabled = true; });
-  $('dialog-close').disabled = true;
-  message('dialog-error');
-  try {
-    await action();
-    if (epoch !== accountEpoch) return;
-    if (seq === dialogSequence && close) closeDialog();
-    if (reload && user) { await loadPage(); loadRecent(true); }
-  } catch (err) { if (seq === dialogSequence && $('dialog').open) message('dialog-error', err.message); }
-  finally {
-    $('dialog-close').disabled = false;
-    controls.forEach((c, i) => { c.disabled = states[i]; });
-  }
-}
-function formField(form, label, control) {
-  form.append(node('label', { htmlFor: control.id, textContent: label }), control);
-  return control;
-}
-function submit(form, text, action, danger = false, taskOptions = {}) {
-  const b = node('button', { type: 'submit', className: `${danger ? 'danger' : 'primary'} full`, textContent: text });
-  form.append(b);
-  form.addEventListener('submit', e => { e.preventDefault(); dialogTask(action, taskOptions); });
-  return b;
-}
-function confirmAction(title, text, actionName, action, danger = false, taskOptions = {}) {
-  const form = node('form');
-  form.append(node('p', { textContent: text }));
-  const cancel = button('Cancel', () => closeDialog());
-  const actions = node('div', { className: 'actions' }, cancel);
-  const confirm = node('button', { type: 'submit', className: danger ? 'danger' : 'primary', textContent: actionName });
-  actions.append(confirm); form.append(actions);
-  form.addEventListener('submit', e => { e.preventDefault(); dialogTask(action, taskOptions); });
-  openDialog(title, form);
-  cancel.focus();
-}
-function openBinned(item) {
-  const details = node('dl', { className: 'details-grid' });
-  for (const [label, value] of [
-    ['Owner', mine(item) ? 'You' : item.ownerName || 'Instance owner'],
-    ['Moved to the bin', `${dateTimeText(item.binnedAt)}${item.binReason === 'expired' ? ', when its deadline passed' : ', when it was deleted'}`],
-    ['Deleted for good', dateTimeText(item.purgeAt)],
-  ]) details.append(node('dt', { textContent: label }), node('dd', { textContent: value }));
-  const actions = node('div', { className: 'manage-actions' },
-    button('Restore artifact', () => dialogTask(async () => {
-      await api(`/api/bin/${encodeURIComponent(item.id)}/restore`, { method: 'POST' });
-      notify('Artifact restored. Its earlier links work again.');
-    }), 'primary'),
-    button('Delete forever…', () => confirmAction('Delete forever?',
-      `“${item.title}”, its history and its comments will be deleted now instead of on ${dateText(item.purgeAt)}. This cannot be undone.`,
-      'Delete forever', async () => {
-        await api(`/api/bin/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-        notify('Artifact deleted forever.');
-      }, true), 'danger'));
-  openDialog(item.title || 'Untitled artifact', details, actions,
-    node('p', { className: 'explain', textContent: 'While an artifact is in the recycle bin, none of its links open. Restoring it brings back the same links, history, comments and sharing.' }));
-}
-function openManage(item) {
-  if (item.binnedAt) return openBinned(item);
-  const details = node('dl', { className: 'details-grid' });
-  for (const [label, value] of [
-    ['Owner', mine(item) ? 'You' : item.ownerName || 'Instance owner'], ['Visibility', item.visibility === 'shared' ? 'Shared' : 'Private'],
-    // Your own access is only news when the artifact is someone else's.
-    ...(item.canManage ? [] : [['Access', item.permission === 'write' ? 'Can edit' : 'Can view']]), ['Status', item.dormantAt ? 'Dormant, read-only until its next edit or comment' : item.archived ? 'Archived' : 'Active'],
-    ['Updated', dateText(item.updatedAt)], ['Created', dateText(item.createdAt)],
-    ['Expires', item.expiresAt ? dateTimeText(item.expiresAt) : 'Does not expire'],
-  ]) details.append(node('dt', { textContent: label }), node('dd', { textContent: value }));
-  const actions = node('div', { className: 'manage-actions' },
-    node('a', { className: 'button-link', href: viewerUrl(item), textContent: 'Open artifact and history' }),
-    button(item.starred ? 'Unstar artifact' : 'Star artifact', () => dialogTask(async () => {
-      await api(`/api/artifacts/${encodeURIComponent(item.id)}/star`, { method: 'PUT', body: { starred: !item.starred } });
-      notify(item.starred ? 'Artifact unstarred.' : 'Artifact starred.');
-    })));
-  if (item.canManage) {
-    actions.append(button('Manage access', () => openSharing(item)), button('Rename', () => openRename(item)),
-      button('Expiration', () => openExpiration(item)),
-      button(item.archived ? 'Restore to library' : 'Archive artifact', () => confirmAction(item.archived ? 'Restore artifact?' : 'Archive artifact?',
-        item.archived ? 'This artifact will return to the library. Its existing sharing stays the same.' : 'This hides the artifact from the default library. Existing links and named access will still work. You can restore it from Archived; the instance owner can also restore it from Every artifact.',
-        item.archived ? 'Restore artifact' : 'Archive artifact', async () => {
-          await api(`/api/artifacts/${encodeURIComponent(item.id)}/manage`, { method: 'PATCH', body: { archived: !item.archived } });
-          notify(item.archived ? 'Artifact restored.' : 'Artifact archived.');
-        })));
-    if (item.dormantAt) actions.append(button('Wake artifact', () => dialogTask(async () => {
-      await api(`/api/artifacts/${encodeURIComponent(item.id)}/wake`, { method: 'POST' });
-      notify('Artifact awake. Its history and comments are back.');
-    })));
-    if (user.role === 'owner') actions.append(button('Transfer ownership', () => openTransfer(item)));
-    actions.append(button('Delete artifact…', () => openDelete(item), 'danger'));
-  }
-  openDialog(item.title || 'Untitled artifact', details, actions, node('p', { className: 'explain', textContent: 'Private means hidden from other members, not from the instance owner. Capability links grant separate access; changing named sharing does not revoke those links.' }));
-}
-function openRename(item) {
-  const form = node('form');
-  const title = formField(form, 'Artifact title', node('input', { id: 'rename-title', value: item.title || '', required: true, maxLength: 200 }));
-  submit(form, 'Save title', async () => {
-    const value = title.value.trim();
-    if (!value) throw new Error('Enter an artifact title.');
-    await api(`/api/artifacts/${encodeURIComponent(item.id)}/manage`, { method: 'PATCH', body: { title: value } });
-    notify('Title updated.');
-  });
-  openDialog('Rename artifact', form);
-  title.focus(); title.select();
-}
-function openExpiration(item) {
-  const form = node('form');
-  const mode = node('select', { id: 'expiration-mode' },
-    node('option', { value: 'date', textContent: 'Expire on a date' }), node('option', { value: 'never', textContent: 'Never expires' }));
-  const date = node('input', { id: 'expiration-date', type: 'datetime-local', step: '1', required: true });
-  if (item.expiresAt) date.value = localDateTimeValue(item.expiresAt);
-  mode.value = item.expiresAt ? 'date' : 'never';
-  // The label belongs to the field: hiding only the input would leave it
-  // orphaned above an empty gap, so the whole wrapper goes with it.
-  const dateField = node('div', { id: 'expiration-date-field' },
-    node('label', { htmlFor: 'expiration-date', textContent: 'Date and time' }), date);
-  const showDate = (focus) => {
-    const never = mode.value === 'never';
-    dateField.hidden = never;
-    date.disabled = never;
-    if (!never && focus) date.focus();
-  };
-  mode.addEventListener('change', () => showDate(true));
-  formField(form, 'Expiration', mode);
-  showDate(false);
-  form.append(dateField);
-  form.append(node('p', { className: 'explain', id: 'expiration-zone', textContent: `Times use this browser's time zone (${timeZoneName()}); the artifact expires at that instant everywhere. Expiration removes the artifact and its history from the library and stops its links. It does not unpublish independent public copies.` }));
-  const current = item.expiresAt ? `Currently expires ${dateTimeText(item.expiresAt)}.` : 'This artifact does not expire.';
-  form.append(node('p', { className: 'muted', textContent: current }));
-  submit(form, 'Save expiration', async () => {
-    let expiresAt;
-    if (mode.value === 'never') expiresAt = null;
-    else {
-      if (!date.value) throw new Error('Choose a date and time, or choose Never expires.');
-      const chosen = new Date(date.value);
-      if (Number.isNaN(chosen.getTime())) throw new Error('Choose a valid date and time.');
-      if (chosen.getTime() <= Date.now()) throw new Error('Choose a time in the future. Past dates would expire the artifact at once.');
-      expiresAt = chosen.toISOString();
-    }
-    const result = await api(`/api/artifacts/${encodeURIComponent(item.id)}/manage`, { method: 'PATCH', body: { expiresAt } });
-    // A 202 means the deadline is stored but the library has not caught up yet:
-    // saying it was saved would claim more than the server confirmed.
-    if (result?.expirationPending) notify('Expiration update accepted. The library is still updating; refresh shortly.');
-    else notify(expiresAt ? 'Expiration saved.' : 'Expiration cleared. This artifact will not expire.');
-  });
-  openDialog('Expiration', form);
-  if (mode.value === 'date') { date.focus(); date.select?.(); } else mode.focus();
-}
-async function openSharing(item) {
-  const seq = openDialog('Manage access', node('p', { className: 'muted', textContent: 'Loading people and permissions…' }));
-  try {
-    const data = await api(`/api/artifacts/${encodeURIComponent(item.id)}/sharing`);
-    if (seq !== dialogSequence || !$('dialog').open) return;
-    const body = $('dialog-body');
-    const eligible = (data.users || []).filter(p => p.id !== data.ownerId);
-    body.replaceChildren(node('p', { textContent: item.title || 'Untitled artifact' }),
-      node('p', { className: 'notice', textContent: 'The creator and instance owner can manage this artifact. Named people below have separate view or edit access. Existing capability links keep working; removing someone here does not revoke a link they already have.' }));
-    const grants = node('div');
-    for (const grant of data.grants) {
-      const permission = node('select', { ariaLabel: `Access for ${grant.email}` },
-        node('option', { value: 'read', textContent: 'Can view' }), node('option', { value: 'write', textContent: 'Can edit' }));
-      permission.value = grant.permission;
-      permission.addEventListener('change', () => dialogTask(async () => {
-        await api(`/api/artifacts/${encodeURIComponent(item.id)}/sharing`, { method: 'PUT', body: { userId: grant.userId, permission: permission.value } });
-        notify('Access updated.');
-        await openSharing(item);
-      }, { close: false, reload: false }));
-      const remove = button('×', () => confirmAction('Remove named access?', `${grant.email} will lose named access to “${item.title}”. Existing capability links will still work.`, 'Remove access', async () => {
-        await api(`/api/artifacts/${encodeURIComponent(item.id)}/sharing`, { method: 'PUT', body: { userId: grant.userId, permission: null } });
-        notify('Named access removed.');
-        await openSharing(item);
-      }, false, { close: false, reload: true }), 'icon-button');
-      remove.setAttribute('aria-label', `Remove access for ${grant.email}`);
-      grants.append(node('div', { className: 'grant' }, node('div', { className: 'identity' }, node('strong', { textContent: grant.name || grant.email }), node('small', { textContent: grant.email + (grant.status === 'invited' ? ' · Invited — waiting for sign-in' : grant.status === 'disabled' ? ' · Suspended' : '') })), permission, remove));
-    }
-    body.append(grants);
-    const available = eligible.filter(p => !data.grants.some(g => g.userId === p.id));
-    if (available.length) {
-      const form = node('form');
-      const person = formField(form, 'Add a person', node('select', { id: 'share-person', required: true }));
-      person.replaceChildren(...available.map(p => node('option', { value: p.id,
-        textContent: (p.name ? `${p.name} (${p.email})` : p.email) + (p.status === 'invited' ? ' — Invited' : ''),
-      })));
-      const permission = formField(form, 'Permission', node('select', { id: 'share-permission' },
-        node('option', { value: 'read', textContent: 'Can view' }), node('option', { value: 'write', textContent: 'Can edit' })));
-      submit(form, 'Grant access', async () => {
-        await api(`/api/artifacts/${encodeURIComponent(item.id)}/sharing`, { method: 'PUT', body: { userId: person.value, permission: permission.value } });
-        notify('Access granted.');
-        await openSharing(item);
-      }, false, { close: false, reload: true });
-      body.append(form, node('p', { className: 'explain', textContent: 'Invited people can be added now. Their access becomes usable when they complete sign-in. Suspended accounts cannot receive new access.' }));
-    } else body.append(node('p', { className: 'explain', textContent: 'No other invited or active members are available to add. The instance owner can invite more people.' }));
-  } catch (err) {
-    if (seq !== dialogSequence) return;
-    $('dialog-body').replaceChildren();
-    message('dialog-error', err.message);
-    if (err.status === 403 || err.status === 404) {
-      // A transfer or revocation can invalidate a row without changing accounts.
-      // Discard the old summaries now, even if refreshing the list later fails.
-      $('content').replaceChildren(); recentItems = []; renderRecent();
-      void loadPage(); void loadRecent(true);
-    }
-  }
-}
-async function openTransfer(item) {
-  const seq = openDialog('Transfer ownership', node('p', { textContent: 'Loading accounts…' }));
-  try {
-    const users = await loadPeople();
-    if (seq !== dialogSequence || !$('dialog').open) return;
-    const eligible = users.filter(p => p.status === 'active' && p.id !== item.ownerId);
-    if (!eligible.length) { $('dialog-body').replaceChildren(node('p', { textContent: 'No other active account is available. Invite or reactivate a member first.' })); return; }
-    const form = node('form');
-    form.append(node('p', { textContent: `Choose a new owner for “${item.title}”. Transfer clears all named grants. Existing capability links remain valid.` }));
-    const target = formField(form, 'New owner', node('select', { id: 'transfer-owner', required: true }));
-    setOptions(target, eligible);
-    const check = node('input', { type: 'checkbox', id: 'transfer-confirm', required: true });
-    form.append(node('label', { className: 'check-label', htmlFor: check.id }, check, 'I understand named sharing will be cleared.'));
-    form.append(node('p', { className: 'explain', textContent: 'Only active members can take ownership. Invited and suspended accounts are not listed.' }));
-    submit(form, 'Transfer ownership', async () => {
-      await api(`/api/artifacts/${encodeURIComponent(item.id)}/manage`, { method: 'PATCH', body: { ownerId: target.value } });
-      notify('Ownership transferred. Named sharing cleared.');
-    });
-    $('dialog-body').replaceChildren(form);
-  } catch (err) { if (seq === dialogSequence) message('dialog-error', err.message); }
-}
-function openDelete(item) {
-  const form = node('form');
-  form.append(node('p', { textContent: `Move “${item.title}” to the recycle bin? Its links stop working now. You can restore it, with its history, from the recycle bin for 30 days; after that it is deleted for good. Independent public copies remain published; unpublish them from Published links.` }));
-  const input = formField(form, 'Type DELETE to confirm', node('input', { id: 'delete-confirm', required: true, autocomplete: 'off', pattern: 'DELETE' }));
-  const cancel = button('Cancel', () => closeDialog());
-  const confirm = submit(form, 'Move to recycle bin', async () => {
-    if (input.value !== 'DELETE') throw new Error('Type DELETE to confirm.');
-    await api(`/api/artifacts/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-    notify('Artifact moved to the recycle bin.');
-  }, true);
-  confirm.classList.remove('full');
-  form.append(node('div', { className: 'actions' }, cancel, confirm));
-  openDialog('Delete artifact', form);
-  cancel.focus();
-}
-function openSuspend(person) {
-  const suspended = person.status === 'disabled';
-  confirmAction(suspended ? 'Reactivate account?' : 'Suspend account?', suspended
-    ? `${person.email} can sign in again. Previously revoked API credentials remain revoked.`
-    : `${person.email} will be signed out everywhere and all their API credentials revoked. Their artifacts will remain in the instance. Previously issued artifact capability links still work; suspension does not revoke those links.`,
-  suspended ? 'Reactivate account' : 'Suspend account', async () => {
-    await api(`/api/people/${encodeURIComponent(person.id)}`, { method: 'PATCH', body: { status: suspended ? 'active' : 'disabled' } });
-    notify(suspended ? 'Account reactivated.' : 'Account suspended.');
-  }, !suspended);
-}
-function openInvite() {
-  const form = node('form');
-  form.append(node('p', { className: 'muted', textContent: 'They’ll receive a one-time link to their own library. Artifacts are shared separately.' }));
-  const email = formField(form, 'Email address', node('input', { id: 'invite-email', type: 'email', required: true, maxLength: 254, autocomplete: 'email' }));
-  const name = formField(form, 'Name (optional)', node('input', { id: 'invite-name', maxLength: 100, autocomplete: 'name' }));
-  submit(form, 'Send invitation', async () => {
-    await api('/api/invitations', { method: 'POST', body: { email: email.value.trim(), name: name.value.trim() } });
-    notify('Invitation sent.');
-  });
-  openDialog('Invite someone', form);
-  email.focus();
-}
-// A page's files: index.html, or a lone top-level HTML file renamed to it.
-function withEntry(files) {
-  if ('index.html' in files) return files;
-  const pages = Object.keys(files).filter(p => /\.html?$/i.test(p) && !p.includes('/'));
-  if (pages.length !== 1) throw new Error(pages.length ? 'Several HTML files were chosen: name the page index.html.' : 'Choose an HTML page (.html), with any files it uses.');
-  const { [pages[0]]: page, ...rest } = files;
-  return { 'index.html': page, ...rest };
-}
-function openUpload() {
-  const form = node('form');
-  form.append(node('p', { className: 'muted', textContent: 'Choose an HTML page, or the page with the files it uses: images, styles, scripts, fonts, video, and data such as .wasm modules or SQLite databases. The page must be index.html or the only HTML file. It will be private to you and the instance owner.' }));
-  const files = formField(form, 'Files', node('input', { id: 'upload-files', type: 'file', multiple: true }));
-  const folder = formField(form, 'Or a whole folder', node('input', { id: 'upload-folder', type: 'file' }));
-  folder.webkitdirectory = true;
-  const chosen = node('p', { className: 'tiny', role: 'status' });
-  form.append(chosen);
-  const title = formField(form, 'Artifact title', node('input', { id: 'upload-title', required: true, maxLength: 200 }));
-  const ttl = formField(form, 'Lifespan', node('select', { id: 'upload-ttl' },
-    node('option', { value: 'never', textContent: 'Never expires (for sharing or reference)' }),
-    node('option', { value: '86400', textContent: '24 hours (short-lived / sign-off)' }),
-    node('option', { value: '604800', textContent: '7 days' }),
-    node('option', { value: '2592000', textContent: '30 days' })));
-  let selection = [];
-  for (const [input, other] of [[files, folder], [folder, files]]) input.addEventListener('change', () => {
-    other.value = '';
-    selection = [...input.files];
-    const size = selection.reduce((n, f) => n + f.size, 0);
-    chosen.textContent = selection.length ? `${selection.length} file${selection.length === 1 ? '' : 's'}, ${size < 1048576 ? `${Math.ceil(size / 1024)} KB` : `${(size / 1048576).toFixed(1)} MB`}` : '';
-    const first = selection[0];
-    if (!title.value && first) title.value = (first.webkitRelativePath ? first.webkitRelativePath.split('/')[0] : first.name.replace(/\.[^.]*$/, '')).slice(0, 200);
-    message('dialog-error');
-    if (selection.length) {
-      const names = selection.map(f => (f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name)).filter(p => p && !/(^|\/)\./.test(p));
-      const hasIndex = names.includes('index.html');
-      const rootHtml = names.filter(p => /\.html?$/i.test(p) && !p.includes('/'));
-      if (!hasIndex && rootHtml.length !== 1) {
-        message('dialog-error', rootHtml.length ? 'Several HTML files were chosen: name the page index.html.' : 'Choose an HTML page (.html), with any files it uses.');
-      } else {
-        const inlineEstimate = selection.reduce((n, f) => {
-          const p = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
-          return n + (p && !/(^|\/)\./.test(p) && f.size <= 256 * 1024 && /\.(?:html?|css|m?js|json|svg|txt|md|csv)$/i.test(p) ? f.size : 0);
-        }, 0);
-        if (inlineEstimate > 7 * 1024 * 1024) message('dialog-error', 'The HTML, CSS and other text files must be no larger than 7 MB together.');
-      }
-    }
-  });
-  submit(form, 'Publish artifact', async () => {
-    if (!selection.length) throw new Error('Choose the files to publish.');
-    const trimmed = title.value.trim();
-    if (!trimmed) throw new Error('Enter an artifact title.');
-    const picked = withEntry(await readFileList(selection));
-    if (!picked['index.html'].length) throw new Error('The HTML page is empty.');
-    // Images, data and large files go to storage first; the rest travels as
-    // base64 in one JSON request, which must fit the server's 10 MB body cap.
-    const inline = Object.entries(picked).reduce((n, [path, bytes]) => n + (isBlob(path, bytes) ? 0 : bytes.length), 0);
-    if (inline > 7 * 1024 * 1024) throw new Error('The HTML, CSS and other text files must be no larger than 7 MB together.');
-    const stored = await withBlobs(picked, '/api/blobs', '', path => { chosen.textContent = `Uploading ${path}…`; });
-    chosen.textContent = 'Publishing…';
-    const ttlSeconds = ttl.value === 'never' ? null : Number(ttl.value);
-    await api('/api/artifacts', { method: 'POST', body: { title: trimmed, ttlSeconds, files: encodeFiles(stored) } });
-    state.view = 'mine'; state.q = ''; state.sort = state.sort === 'relevance' ? 'recent' : state.sort; sortChosen = false; resetPagination(); writeUrl();
-    notify('Artifact published. Find it in Created by me.');
-  });
-  openDialog('Publish artifact', form);
-  files.focus();
-}
-function openCreateCredential() {
-  const form = node('form');
-  form.append(node('p', { className: 'muted', textContent: 'A credential acts as your account. Give each device or integration its own name. Keep it private.' }));
-  const name = formField(form, 'Credential name', node('input', { id: 'credential-name', required: true, maxLength: 100, placeholder: 'Laptop CLI', autocomplete: 'off' }));
-  const access = formField(form, 'Access', node('select', { id: 'credential-access' },
-    node('option', { value: 'full', textContent: 'Full: publish, update and manage your artifacts' }),
-    node('option', { value: 'read', textContent: 'Read only: for agents that read pages shared with you' })));
-  const create = node('button', { type: 'submit', className: 'primary full', textContent: 'Create credential' });
-  form.append(create);
-  form.addEventListener('submit', e => {
-    e.preventDefault();
-    dialogTask(async () => {
-      if (!name.value.trim()) throw new Error('Enter a credential name.');
-      const epoch = accountEpoch, seq = dialogSequence;
-      const data = await api('/api/credentials', { method: 'POST', body: { name: name.value.trim(), access: access.value } });
-      if (epoch !== accountEpoch || seq !== dialogSequence) return;
-      // Never persist the secret, put it in a URL, or send it into an artifact.
-      const secret = node('div', { className: 'secret', textContent: data.token, tabIndex: 0, ariaLabel: 'New API credential' });
-      const copy = button('Copy credential', async () => {
-        try { await navigator.clipboard.writeText(data.token); copy.textContent = 'Copied'; }
-        catch { message('dialog-error', 'Clipboard unavailable. Select and copy the credential above.'); }
-      });
-      openDialog('Save your credential now', node('p', { className: 'notice', textContent: 'This is the only time this credential will be shown. Save it in your secret manager before closing.' }),
-        secret, node('div', { className: 'actions' }, copy, button('I’ve saved it', () => closeDialog())),
-        node('p', { className: 'explain', textContent: 'Never include your credential in HTML, URLs, screenshots, or shared files.' }), data.access === 'read' ? agentReadGuide() : cliSetupGuide());
-    }, { close: false, reload: true });
-  });
-  openDialog('Create API credential', form);
-  name.focus();
-}
+const modals = createLibraryModals({
+  api,
+  getUser: () => user,
+  getEpoch: () => accountEpoch,
+  mine,
+  viewerUrl,
+  loadPage,
+  loadRecent,
+  loadPeople,
+  setOptions,
+  clearStaleList: () => {
+    // A transfer or revocation can invalidate a row without changing accounts.
+    // Discard the old summaries now, even if refreshing the list later fails.
+    $('content').replaceChildren();
+    recentItems = [];
+    renderRecent();
+    void loadPage();
+    void loadRecent(true);
+  },
+  notify,
+  onPublished: () => {
+    state.view = 'mine';
+    state.q = '';
+    state.sort = state.sort === 'relevance' ? 'recent' : state.sort;
+    sortChosen = false;
+    resetPagination();
+    writeUrl();
+  },
+});
+const { openDialog, closeDialog, confirmAction, openManage, openSharing, openSuspend, openInvite, openUpload, openCreateCredential } = modals;
+
+const adminViews = createAdminViews({
+  api,
+  getUser: () => user,
+  getState: () => state,
+  getNextCursor: () => nextCursor,
+  getActivityEvents: () => activityEvents,
+  viewerUrl,
+  loadPage,
+  notify,
+  openDialog,
+  confirmAction,
+  openSuspend,
+  resetPagination,
+  writeUrl,
+  KIND_LABELS,
+});
+const { renderPublications, openPublicationCleanup, renderPeople, renderActivity, renderCredentials } = adminViews;
 
 async function main() {
   try {
