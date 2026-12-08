@@ -257,7 +257,10 @@ test('viewer separates Export from Share, standardizes dialog confirmations, and
   const viewerHtml = readFileSync(new URL('../../public/viewer.html', import.meta.url), 'utf8');
   const viewerJs = readFileSync(new URL('../../public/viewer.js', import.meta.url), 'utf8');
   const viewerCss = readFileSync(new URL('../../public/viewer.css', import.meta.url), 'utf8');
-  const libraryJs = readFileSync(new URL('../../public/library.js', import.meta.url), 'utf8');
+  const libraryJs = [
+    readFileSync(new URL('../../public/library.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../public/library/modals.js', import.meta.url), 'utf8'),
+  ].join('\n');
 
   // Export has its own toolbar popover; Share uses 3 tabs, nests clean link under Read link, and uses consistent Unpublish copy.
   assert.match(viewerHtml, /id="exportBtn"[^>]*aria-controls="exportMenu"/);
