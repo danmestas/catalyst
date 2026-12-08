@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { genId, isoOrNull, timingSafeEqual } from './util';
+import { genId, genShortCode, isoOrNull, timingSafeEqual } from './util';
 import { ftsTerm, searchTerms, searchSnippet, normalizeSearchText, type SearchProjection, type SearchChunk, type SearchStatus } from './search';
 import { deletePublicationFiles, publicationManifest, publicationPrefix } from './publication-files';
 
@@ -163,7 +163,9 @@ export class Registry extends DurableObject<Env> {
       INSERT OR IGNORE INTO publication_cleanup VALUES (1,'');
       CREATE TABLE IF NOT EXISTS search_state (artifact_id TEXT PRIMARY KEY,version INTEGER NOT NULL,indexed_version INTEGER NOT NULL,status TEXT NOT NULL);
       CREATE VIRTUAL TABLE IF NOT EXISTS search_chunks USING fts5(artifact_id UNINDEXED,path UNINDEXED,text, tokenize='unicode61');
-      CREATE TABLE IF NOT EXISTS search_backfill (artifact_id TEXT PRIMARY KEY,status TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS search_backfill (artifact_id TEXT PRIMARY KEY,status TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS short_links (code TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('read','clean')), token TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER);
+      CREATE INDEX IF NOT EXISTS short_links_artifact ON short_links(artifact_id, mode, revoked_at);`);
   }
   async searchBackfillStatus() {
     const rows = this.ctx.storage.sql.exec<{ status:string; n:number }>(`SELECT j.status,count(*) AS n FROM search_backfill j JOIN artifacts a ON a.id=j.artifact_id WHERE ${LIVE_A} GROUP BY j.status`,now()).toArray();
@@ -330,7 +332,7 @@ export class Registry extends DurableObject<Env> {
             JSON.stringify({ reason:'expired', expiresAt: isoOrNull(context.expiresAt !== undefined ? context.expiresAt : row.expires_at) }));
         }
       }
-      for (const table of ['grants','stars','search_state','search_chunks','search_backfill']) sql.exec(`DELETE FROM ${table} WHERE artifact_id = ?`,id);
+      for (const table of ['grants','stars','search_state','search_chunks','search_backfill','short_links']) sql.exec(`DELETE FROM ${table} WHERE artifact_id = ?`,id);
       sql.exec('DELETE FROM artifacts WHERE id = ?',id);
       const shasOf = (q: string) => sql.exec<{ sha: string }>(q,id).toArray().map(r => r.sha);
       // What the artifact points at, and what was uploaded to it but never used.
@@ -724,6 +726,48 @@ export class Registry extends DurableObject<Env> {
     if (user.role === 'owner' || e.ownerId === user.id) return 'write';
     return this.ctx.storage.sql.exec<{ permission: 'read' | 'write' }>('SELECT permission FROM grants WHERE artifact_id=? AND user_id=?',id,user.id).toArray()[0]?.permission ?? null;
   }
+  /** Create (or rotate) a revocable short link for an artifact's read or clean token. */
+  async createShortLink(artifactId: string, mode: 'read' | 'clean', token: string): Promise<{ code: string; mode: 'read' | 'clean'; createdAt: number }> {
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const ts = now();
+      sql.exec('UPDATE short_links SET revoked_at=? WHERE artifact_id=? AND mode=? AND revoked_at IS NULL', ts, artifactId, mode);
+      let code = '';
+      for (let i = 0; i < 8; i++) {
+        const candidate = genShortCode();
+        if (!sql.exec('SELECT 1 FROM short_links WHERE code=?', candidate).toArray().length) { code = candidate; break; }
+      }
+      if (!code) throw new Error('Could not allocate short link code');
+      sql.exec('INSERT INTO short_links (code,artifact_id,mode,token,created_at,revoked_at) VALUES (?,?,?,?,?,NULL)', code, artifactId, mode, token, ts);
+      return { code, mode, createdAt: ts };
+    });
+  }
+  /** Active (non-revoked) short link codes for one artifact. */
+  async activeShortLinks(artifactId: string): Promise<{ read: string | null; clean: string | null }> {
+    const rows = this.ctx.storage.sql.exec<{ code: string; mode: 'read' | 'clean' }>(
+      'SELECT code, mode FROM short_links WHERE artifact_id=? AND revoked_at IS NULL', artifactId,
+    ).toArray();
+    return {
+      read: rows.find(r => r.mode === 'read')?.code ?? null,
+      clean: rows.find(r => r.mode === 'clean')?.code ?? null,
+    };
+  }
+  /** Revoke active short links for an artifact (optionally filtered to one mode). */
+  async revokeShortLinks(artifactId: string, mode?: 'read' | 'clean'): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    if (mode) sql.exec('UPDATE short_links SET revoked_at=? WHERE artifact_id=? AND mode=? AND revoked_at IS NULL', now(), artifactId, mode);
+    else sql.exec('UPDATE short_links SET revoked_at=? WHERE artifact_id=? AND revoked_at IS NULL', now(), artifactId);
+  }
+  /** Resolve an active short link code for a live (non-binned, non-expired) artifact. */
+  async resolveShortLink(code: string): Promise<{ artifactId: string; slug: string | null; mode: 'read' | 'clean'; token: string; dormantAt: number | null } | null> {
+    const row = this.ctx.storage.sql.exec<{ artifact_id: string; slug: string | null; mode: 'read' | 'clean'; token: string; dormant_at: number | null }>(
+      `SELECT s.artifact_id, a.slug, s.mode, s.token, a.dormant_at
+       FROM short_links s JOIN artifacts a ON a.id=s.artifact_id
+       WHERE s.code=? AND s.revoked_at IS NULL AND ${LIVE_A}`,
+      code, now(),
+    ).toArray()[0];
+    return row ? { artifactId: row.artifact_id, slug: row.slug, mode: row.mode, token: row.token, dormantAt: row.dormant_at ?? null } : null;
+  }
   async sharing(id: string) {
     return this.ctx.storage.sql.exec<{ userId: string; email: string; name: string; status: Account['status']; permission: 'read' | 'write' }>('SELECT a.id AS userId,a.email,a.name,a.status,g.permission FROM grants g JOIN accounts a ON a.id=g.user_id WHERE artifact_id=?',id).toArray();
   }
@@ -1042,7 +1086,7 @@ export class Registry extends DurableObject<Env> {
 }
 /** The audit actions each Activity filter shows. */
 export const ACTIVITY_KINDS: Record<string, string[]> = {
-  artifacts: ['publish','delete','delete_forever','bin_restore','purged','dormant','woke','wake_failed','dormancy_report','rotate-comment-link','rotate-clean-link','revoke-clean-link','expired','archive','restore','rename','transfer','sharing_change','expiration','collection','embeddable'],
+  artifacts: ['publish','delete','delete_forever','bin_restore','purged','dormant','woke','wake_failed','dormancy_report','rotate-comment-link','rotate-clean-link','revoke-clean-link','create-short-link','revoke-short-link','expired','archive','restore','rename','transfer','sharing_change','expiration','collection','embeddable'],
   people: ['invite','invite_withdrawn','account_disabled','account_active'],
   credentials: ['credential_create','credential_revoke'],
   'sign-ins': ['sign_in'],

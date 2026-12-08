@@ -428,6 +428,7 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
     if ((await stub.role(who)) === null) return json({ error: 'not found', code: 'not_found' }, 404);
     const token = await stub.rotateCleanToken(who);
     if (!token) return json({ error: 'the edit link is required to manage the clean read link' }, 403);
+    await registry(env).revokeShortLinks(id, 'clean');
     await registry(env).audit(actor.user?.id ?? 'instance-owner', 'rotate-clean-link', id, entry?.title);
     return json({ cleanToken: token, cleanUrl: `${url.origin}/c/${entry?.slug ?? id}#${token}` });
   }
@@ -435,8 +436,60 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
   if (rest === '/clean-link' && method === 'DELETE') {
     if ((await stub.role(who)) === null) return json({ error: 'not found', code: 'not_found' }, 404);
     if (!(await stub.revokeCleanToken(who))) return json({ error: 'the edit link is required to manage the clean read link' }, 403);
+    await registry(env).revokeShortLinks(id, 'clean');
     await registry(env).audit(actor.user?.id ?? 'instance-owner', 'revoke-clean-link', id, entry?.title);
     return json({ ok: true });
+  }
+
+  if (rest === '/short-links' && method === 'GET') {
+    if (!entry) return json({ error: 'not found', code: 'not_found' }, 404);
+    if (!canManage) return json({ error: 'Artifact owner required', code: 'forbidden' }, 403);
+    if (!(await stub.info())) return json({ error: 'not found', code: 'not_found' }, 404);
+    const codes = await registry(env).activeShortLinks(id);
+    return json({
+      read: codes.read ? `${url.origin}/s/${codes.read}` : null,
+      clean: codes.clean ? `${url.origin}/s/${codes.clean}` : null,
+      codes,
+    });
+  }
+
+  if (rest === '/short-link') {
+    if (!entry) return json({ error: 'not found', code: 'not_found' }, 404);
+    if (!canManage) return json({ error: 'Artifact owner required', code: 'forbidden' }, 403);
+    if (!(await stub.info())) return json({ error: 'not found', code: 'not_found' }, 404);
+    if (method === 'POST') {
+      const b = await readBody(req, 1024);
+      const mode = b?.mode;
+      if (mode !== 'read' && mode !== 'clean') {
+        return json({ error: 'mode must be "read" or "clean"; edit and sync links cannot be shortened' }, 400);
+      }
+      const ownerCaller: Caller = { owner: true, token: '' };
+      const token = mode === 'clean' ? await stub.cleanToken(ownerCaller) : await stub.readToken(ownerCaller);
+      if (!token) {
+        return json({ error: mode === 'clean' ? 'Enable the clean read link before creating a short link for it' : 'Read link unavailable' }, 400);
+      }
+      const created = await registry(env).createShortLink(id, mode, token);
+      await registry(env).audit(actor.user?.id ?? 'instance-owner', 'create-short-link', id, entry.title, mode);
+      return json({ code: created.code, mode: created.mode, shortUrl: `${url.origin}/s/${created.code}` }, 201);
+    }
+    if (method === 'DELETE') {
+      const rawMode = url.searchParams.get('mode');
+      let mode: 'read' | 'clean' | undefined;
+      if (rawMode !== null) {
+        if (rawMode !== 'read' && rawMode !== 'clean') return json({ error: 'mode must be "read" or "clean"' }, 400);
+        mode = rawMode;
+      } else if (req.headers.get('Content-Type')?.includes('application/json')) {
+        const b = await readBody(req, 1024);
+        if (b?.mode !== undefined) {
+          if (b.mode !== 'read' && b.mode !== 'clean') return json({ error: 'mode must be "read" or "clean"' }, 400);
+          mode = b.mode;
+        }
+      }
+      await registry(env).revokeShortLinks(id, mode);
+      await registry(env).audit(actor.user?.id ?? 'instance-owner', 'revoke-short-link', id, entry.title, mode ?? 'all');
+      return json({ ok: true });
+    }
+    return json({ error: 'Method Not Allowed' }, 405);
   }
 
   if (rest === '/edit-link' && method === 'POST') {
@@ -749,6 +802,28 @@ export default {
       const id = await registry(env).resolve(sync[1]!);
       if (!id) return new Response('not found\n', { status: 404 });
       return handleSync(req, env, ctx, id);
+    }
+
+    const shortLink = /^\/s\/([0-9A-Za-z]{12})$/.exec(path);
+    if (shortLink && (method === 'GET' || method === 'HEAD')) {
+      const notFound = () => new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store', ...secHeaders() } });
+      const row = await registry(env).resolveShortLink(shortLink[1]!);
+      if (!row) return notFound();
+      const expectedRole = row.mode === 'clean' ? 'clean' : 'read';
+      const caller: Caller = { owner: false, token: row.token };
+      let role: string | null = null;
+      if (row.dormantAt) {
+        const hashes = await registry(env).dormantHashes(row.artifactId);
+        role = hashes ? await dormantRole(hashes, caller) : null;
+      } else {
+        role = await repo(env, row.artifactId).role(caller);
+      }
+      if (role !== expectedRole) return notFound();
+      const target = `/${row.mode === 'clean' ? 'c' : 'v'}/${row.slug ?? row.artifactId}#${row.token}`;
+      return new Response(null, {
+        status: 302,
+        headers: { Location: target, 'Cache-Control': 'no-store', ...secHeaders() },
+      });
     }
 
     if (path === '/studio' || path.startsWith('/studio/')) return handleStudio(req, env);

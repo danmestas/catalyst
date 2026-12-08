@@ -13,6 +13,21 @@ export function genToken(): string {
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** 12-char unbiased crypto-random base62 short-link code (~71 bits of entropy). */
+export function genShortCode(): string {
+  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  let out = '';
+  const buf = new Uint8Array(24);
+  while (out.length < 12) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < 12; i++) {
+      // 248 = 62 * 4; reject >= 248 to eliminate modulo bias.
+      if (buf[i]! < 248) out += chars[buf[i]! % 62]!;
+    }
+  }
+  return out;
+}
+
 /** SHA-256 of a string, as lowercase hex. */
 export async function sha256hex(s: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));

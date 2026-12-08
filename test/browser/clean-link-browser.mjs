@@ -277,6 +277,19 @@ test('signed-in owner can generate every link type in both logged-in and view-on
     assert.match(editUrl1, new RegExp(`^${app.base}/v/${created.id}#[0-9a-f]{64}$`));
     assert.ok(clone1.includes('editor:'), 'editor Fossil clone command is shown after edit link generation');
 
+    // Opt-in revocable short link for Read link in Share popover
+    await run('wait', '#createShortLink');
+    await run('click', '#createShortLink');
+    await run('wait', '#shortLinkUrl');
+    const shortUrl = await evaluate('document.getElementById("shortLinkUrl").value');
+    assert.match(shortUrl, new RegExp(`^${app.base}/s/[0-9A-Za-z]{12}$`), 'creates a 12-char base62 short link');
+    const redir = await fetch(shortUrl, { redirect: 'manual' });
+    assert.equal(redir.status, 302);
+    assert.equal(redir.headers.get('location'), `/v/${created.id}${new URL(created.viewerUrl).hash}`);
+    await run('click', '#revokeShortLink');
+    await run('wait', '#createShortLink');
+    assert.equal((await fetch(shortUrl, { redirect: 'manual' })).status, 404, 'revoked short link stops redirecting');
+
     // 2. Signed-in owner opening their own doc via view-only read link (/v/<id>#<readToken>).
     await run('open', created.viewerUrl);
     await run('wait', '#shareBtn:not([hidden])');
