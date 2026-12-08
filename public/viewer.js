@@ -5,8 +5,7 @@
 // any account identity.
 
 import { Artifact, ConflictError, parseFragment, fragment, readFileList } from './client.js';
-import { renderDiagrams, renderPikchr } from './diagrams.js';
-import { embedFonts } from './fonts.js';
+import { renderPikchr } from './diagrams.js';
 import { zip } from './zip.js';
 import { setArtifactFavicon, resolveIcon } from './icons.js';
 import { preparePublication } from './export.js';
@@ -17,7 +16,8 @@ import { pagePins } from './page-pins.js';
 import { pageAppearance } from './page-appearance.js';
 import { backdropColor, pageBackdrop, chooseCanvas } from './backdrop.js';
 import { COPY_MAX_BYTES, COPY_PRINT_CSS, pageRenderedCopy, prepareRenderedCopy, printRenderedCopy } from './rendered-copy.js';
-import { artifactNavigationTarget, pageArtifactLinks, rewriteArtifactLinks } from './artifact-links.js';
+import { artifactNavigationTarget, pageArtifactLinks } from './artifact-links.js';
+import { buildSandboxDocument, fetchTextBlobs as fetchBundleTextBlobs, selectEntry } from './sandbox-doc.js';
 import { safeReturnTo, signinUrl, threadRef } from './auth-return.js';
 import { createDraftStore } from './comment-drafts.js';
 
@@ -467,22 +467,6 @@ function fail(message, status = 0) {
 
 // ─── Rendering ───────────────────────────────────────────────────────────────
 
-const MIME = {
-  html: 'text/html', htm: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript',
-  json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-  gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', woff: 'font/woff',
-  woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', mp3: 'audio/mpeg', mp4: 'video/mp4',
-  webm: 'video/webm', wav: 'audio/wav', txt: 'text/plain', csv: 'text/csv', md: 'text/markdown',
-};
-const mimeOf = name => MIME[name.split('.').pop().toLowerCase()] ?? 'application/octet-stream';
-
-/** Path of `ref` relative to the file at `from`, or null if it leaves the repo. */
-function resolvePath(ref, from) {
-  if (!ref || /^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) return null;
-  const url = new URL(ref, 'https://repo.invalid/' + from);
-  return decodeURIComponent(url.pathname.slice(1));
-}
-
 // Injected first into every page: the window.artifact bridge, in-page
 // anchor scrolling (blob: documents do not scroll to #ids on their own) and
 // the comment pins (page-pins.js).
@@ -519,86 +503,29 @@ const RUNTIME = `(function(){
 (${pagePins})(${findQuotes}, ${anchorFor}, ${encodePointAnchor}, ${decodePointAnchor}, ${pageContext});
 (${pageBackdrop})(${chooseCanvas}, ${backdropColor});`;
 
-// The page renders in a sandboxed iframe with an opaque origin, which cannot
-// load this page's blob: URLs. So the other files of the check-in are inlined:
-// scripts and stylesheets become inline tags, everything else a data: URL.
-// Pikchr diagrams are rendered to SVG, and the fonts the page names embedded.
 async function render() {
   const run = ++renders;
   cancelRenderedCopies();
-  const names = Object.keys(shown.files);
-  const entry = names.includes('index.html') ? 'index.html' : names.find(n => /\.html?$/i.test(n));
+  const entry = selectEntry(Object.keys(shown.files));
   if (!entry) throw new Error('this version has no .html file to show');
 
-  const bytes = name => shown.files[name];
-  const text = name => dec.decode(bytes(name));
-  const inRepo = (ref, from) => {
-    const path = resolvePath(ref, from);
-    return path != null && path !== entry && names.includes(path) ? path : null;
-  };
-  const dataUrls = new Map();
-  const dataUrl = path => {
-    // Images, media and fonts stored as blobs load through their signed links.
-    const blob = shown.blobs?.[path];
-    if (blob) return new URL(blob.url, location.origin).href;
-    if (!dataUrls.has(path)) {
-      const data = path.endsWith('.css') ? enc.encode(css(path)) : bytes(path);
-      let bin = '';
-      for (let i = 0; i < data.length; i += 0x8000) bin += String.fromCharCode(...data.subarray(i, i + 0x8000));
-      dataUrls.set(path, `data:${mimeOf(path)};base64,${btoa(bin)}`);
-    }
-    return dataUrls.get(path);
-  };
-  const urls = (cssText, from) => cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g,
-    (m, q, ref) => { const p = inRepo(ref, from); return p ? `url("${dataUrl(p)}")` : m; });
-  const css = path => urls(text(path), path);
-
-  const doc = new DOMParser().parseFromString(text(entry), 'text/html');
-  for (const el of doc.querySelectorAll('script[src]')) {
-    const path = inRepo(el.getAttribute('src'), entry);
-    if (!path) continue;
-    el.removeAttribute('src');
-    el.textContent = text(path).replace(/<\/script/gi, '<\\/script');
-  }
-  for (const el of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
-    const path = inRepo(el.getAttribute('href'), entry);
-    if (!path) continue;
-    const style = doc.createElement('style');
-    style.setAttribute('nonce', NONCE); // before the text, or Chrome checks it against the shell's CSP
-    if (el.media) style.media = el.media;
-    style.textContent = css(path).replace(/<\/style/gi, '<\\/style');
-    el.replaceWith(style);
-  }
-  for (const el of doc.querySelectorAll('[src], link[href]')) {
-    const attr = el.hasAttribute('src') ? 'src' : 'href';
-    const path = inRepo(el.getAttribute(attr), entry);
-    if (path) el.setAttribute(attr, dataUrl(path));
-  }
-  for (const el of doc.querySelectorAll('style')) el.textContent = urls(el.textContent, entry);
-  for (const el of doc.querySelectorAll('[style]')) el.setAttribute('style', urls(el.getAttribute('style'), entry));
-  rewriteArtifactLinks(doc, location.origin);
-  await renderDiagrams(doc, NONCE);
-  await embedFonts(doc, NONCE);
-  if (run !== renders) return;
-
-  // Only inline content gets our nonce. Bundled scripts/styles were inlined
-  // above; stamping unresolved external references would authorize their loads
-  // despite the CSP's host restrictions.
-  for (const el of doc.querySelectorAll('script[src], link[rel~="stylesheet"]')) el.removeAttribute('nonce');
-  for (const el of doc.querySelectorAll('script:not([src]), style')) el.setAttribute('nonce', NONCE);
-  const printStyle = doc.createElement('style');
-  printStyle.setAttribute('nonce', NONCE); printStyle.textContent = COPY_PRINT_CSS;
-  doc.head.append(printStyle);
-  const runtime = doc.createElement('script');
-  runtime.setAttribute('nonce', NONCE);
   // Carry the choice into the sandbox before paint, retaining the author's
   // original root theme so System can restore it without changing saved files.
   const theme = document.documentElement.dataset.theme;
   const preference = theme === 'light' || theme === 'dark' ? theme : 'system';
-  runtime.textContent = `(${pageAppearance})(${JSON.stringify(preference)});\n(${pageRenderedCopy})(${run});\n(${pageArtifactLinks})(${JSON.stringify(location.origin)}, ${run});\n${RUNTIME}`;
-  doc.head.prepend(runtime);
+  const built = await buildSandboxDocument({
+    bundle: shown,
+    entry,
+    origin: location.origin,
+    nonce: NONCE,
+    printCss: COPY_PRINT_CSS,
+    injectedScript: `(${pageAppearance})(${JSON.stringify(preference)});\n(${pageRenderedCopy})(${run});\n(${pageArtifactLinks})(${JSON.stringify(location.origin)}, ${run});\n${RUNTIME}`,
+    isStale: () => run !== renders,
+  });
+  if (!built) return;
+
   if (frameUrl) URL.revokeObjectURL(frameUrl);
-  frameUrl = URL.createObjectURL(new Blob(['<!DOCTYPE html>\n' + doc.documentElement.outerHTML], { type: 'text/html' }));
+  frameUrl = URL.createObjectURL(new Blob([built.html], { type: 'text/html' }));
   const frame = $('frame');
   closeInspector();
   setPlacement(false);
@@ -614,7 +541,7 @@ async function render() {
     sendPins();
   };
   frame.src = frameUrl;
-  document.title = doc.title || info.title || 'Catalyst';
+  document.title = built.title || info.title || 'Catalyst';
   renderChrome();
 }
 
@@ -3970,14 +3897,7 @@ $('toastShow').addEventListener('click', () => {
 /** Load the timeline, and with `show` the check-in the link names. */
 // A large script, stylesheet or document stored as a blob is fetched and then
 // handled like any other text file: scripts and styles must be inlined.
-const INLINED = /\.(css|m?js|html?|json|svg|txt|md)$/i;
-async function fetchTextBlobs(bundle) {
-  const text = Object.entries(bundle.blobs ?? {}).filter(([path]) => INLINED.test(path));
-  await Promise.all(text.map(async ([path, entry]) => {
-    bundle.files[path] = await art.blob(entry);
-    delete bundle.blobs[path];
-  }));
-}
+const fetchTextBlobs = bundle => fetchBundleTextBlobs(art, bundle);
 
 async function reload(show) {
   info = await art.info();
