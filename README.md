@@ -122,7 +122,7 @@ Landing a branch onto `trunk` runs `ci/deploy.yml` (full checks, Chrome/PDF brow
 |---|---|
 | [docs/self-hosting.md](docs/self-hosting.md) | Deploy Catalyst on Cloudflare Workers Paid, costs, email sending, custom domains, public snapshots |
 | [docs/self-hosted-workerd.md](docs/self-hosted-workerd.md) | Run Catalyst on a self-hosted `workerd` cluster with Resend/webhook email and `dagnats` |
-| [docs/agent-harnesses.md](docs/agent-harnesses.md) | Install publishing skills and rules for Claude Code, OMP, Codex, Cursor, Windsurf, and generic agents |
+| [docs/agent-harnesses.md](docs/agent-harnesses.md) | Install publishing skills and rules across supported coding agents and harnesses |
 | [docs/developing.md](docs/developing.md) | Local development, TinyGo WASM engine build rules, test suites, and Zeitforge CI |
 | [docs/cli.md](docs/cli.md) | Full CLI commands, flags, icons, shared-link previews, lifecycle rules, and direct Fossil workflow |
 | [docs/http-api.md](docs/http-api.md) | Artifact, bundle, blob, short-link, discussion, attachment, publication, and Fossil sync routes |
