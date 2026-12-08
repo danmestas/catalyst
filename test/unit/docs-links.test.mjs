@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
@@ -23,10 +24,12 @@ function headingSlugs(markdown) {
   return slugs;
 }
 
-test('every relative markdown link in README.md, AGENTS.md, and docs/*.md resolves to an existing file and heading', () => {
+test('every relative markdown link in root docs and docs/*.md resolves to an existing file and heading', () => {
   const docFiles = [
     join(root, 'README.md'),
     join(root, 'AGENTS.md'),
+    join(root, 'SECURITY.md'),
+    join(root, 'CHANGELOG.md'),
     ...readdirSync(join(root, 'docs')).filter(f => f.endsWith('.md')).sort().map(f => join(root, 'docs', f)),
   ];
   const slugCache = new Map();
@@ -49,5 +52,20 @@ test('every relative markdown link in README.md, AGENTS.md, and docs/*.md resolv
         assert.equal(slugsFor(target).has(anchor), true, `${file}: broken heading anchor #${anchor} in ${target}`);
       }
     }
+  }
+});
+
+test('every pikchr diagram in README.md compiles cleanly and no untagged ASCII diagrams remain', () => {
+  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  const fences = [...readme.matchAll(/^```([^\n]*)\n([\s\S]*?)^```$/gm)];
+  assert.ok(fences.every(([, lang]) => lang.trim() !== ''), 'README.md should not contain untagged ASCII diagram blocks');
+  const blocks = fences.filter(([, lang]) => lang.trim() === 'pikchr').map(([, , body]) => body);
+  assert.ok(blocks.length >= 1, 'README.md includes at least one Pikchr diagram');
+  for (const source of blocks) {
+    const r = spawnSync(process.execPath, [join(root, 'skills/pikchr/render.mjs'), '-', '--check'], {
+      input: source, encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.match(`${r.stdout}${r.stderr}`, /^ok:/m);
   }
 });

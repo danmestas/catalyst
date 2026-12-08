@@ -6,32 +6,59 @@
 
 A self-hosted Cloudflare Worker that publishes HTML pages as private, versioned links (formerly `html-artifact-publisher`). Each artifact is a [Fossil](https://fossil-scm.org) repository stored inside its own SQLite-backed Durable Object: every publish or update is a check-in, multi-file pages and large assets travel together, pages can save their own edits and data, and any artifact can be cloned with `fossil clone`.
 
-```
-you run  ->  publish-html.mjs page.html  ->  https://<host>/v/<id>#<readToken>      share this
-                                             https://<host>/v/<id>#<writeToken>     keep private: updates
-                                             https://<host>/c/<id>#<cleanToken>     chromeless read link
-                                             https://editor:<writeToken>@<host>/r/<id>   fossil clone
-```
-
 Canonical repository: [zeitforge.app/r/craft-design-group/catalyst](https://zeitforge.app/r/craft-design-group/catalyst). Read-only mirrors: [fossil.craftdesign.group/catalyst](https://fossil.craftdesign.group/catalyst) and [github.com/danmestas/catalyst](https://github.com/danmestas/catalyst).
+
+## Links every publish creates
+
+| Link | Purpose |
+|---|---|
+| `https://<host>/v/<id>#<readToken>` | Shareable read link with version history, diffs, multi-page links, and guest discussion |
+| `https://<host>/c/<id>#<cleanToken>` | Optional chromeless read link (latest version only, no toolbar, history, or comments) |
+| `https://<host>/s/<code>` | Optional revocable short link redirecting (`302`, `no-store`) to a Read or Clean link |
+| `https://<host>/v/<id>#<commentToken>` | Commenter link with thread moderation and file attachments |
+| `https://<host>/v/<id>#<writeToken>` | Private edit link for updates and uploads |
+| `https://editor:<writeToken>@<host>/r/<id>` | Direct `fossil clone` and `fossil push` endpoint |
 
 ## How it works
 
-```
-CLI / browser / fossil clone
-        |
-        v
-  Worker (src/index.ts)  ------>  Registry DO (accounts, library, search, blob refs)
-        |                ------>  Repo DO, one per artifact (go-libfossil wasm + SQLite)
-        |                ------>  R2 bucket (images, media, files > 256 KB, public copies)
-        |                ------>  Optional wake sink (webhook, notify, nats)
-        v
-  Public Worker (artifact-pages, separate origin for immutable public snapshots)
+```pikchr
+fontscale = 1.15
+boxwid = 1.45; boxht = 0.62; boxrad = 0.08
+linewid = 0.7; thickness = 0.015
+arrowht = 0.09; arrowwid = 0.06
+$ink = 0x29333a; $muted = 0x53616c; $rule = 0x6b737b
+$base = 0xe7eef2; $focus = 0xf6e7dc; $accent = 0x9a3f08
+
+Clients: box "CLI · Browser" "Fossil sync" fill $base color $ink
+arrow from Clients.e right 1.05 "HTTPS" above "token / cookie" below small color $ink
+
+Worker: box "Catalyst Worker" bold "auth · CSP · routes" wid 1.65 fill $focus color $accent thick
+
+Reg:  box "Registry DO" "accounts · library" "search · short links" wid 1.75 ht 0.74 with .w at Worker.e + (0.85, 0) fill $base color $ink
+Repo: box "Repo DO" "one per artifact" "go-libfossil wasm" wid 1.75 ht 0.74 with .s at Reg.n + (0, 0.22) fill $base color $ink
+R2:   cylinder "R2 Bucket" "blobs · attachments" "public snapshots" wid 1.75 ht 0.80 with .n at Reg.s + (0, -0.22) fill $base color $ink
+
+Bound: box dashed fill none color $rule rad 0.12 behind Worker \
+  wid (Repo.e.x - Worker.w.x + 0.36) \
+  ht (Repo.n.y - R2.s.y + 0.50) \
+  with .nw at (Worker.w.x - 0.18, Repo.n.y + 0.34)
+text "Cloudflare Workers account" small italic ljust color $muted at Bound.nw + (0.12, -0.15)
+
+Wake: box "Wake sink (optional)" "webhook · notify · nats" wid 1.85 ht 0.62 dashed with .n at R2.s + (0, -0.45) fill none color $muted
+Public: box "Public Worker" "artifact-pages" "separate origin" wid 1.65 ht 0.74 with .w at R2.e + (0.85, 0) fill $base color $ink
+
+arrow from Worker.e right 0.40 then up until even with Repo.w then to Repo.w rad 0.12 color $ink
+arrow from Worker.e to Reg.w color $ink
+arrow from Worker.e right 0.40 then down until even with R2.w then to R2.w rad 0.12 color $ink
+arrow dashed from Worker.s down until even with Wake.w then to Wake.w rad 0.12 color $muted
+text "events" small rjust color $muted at (Worker.s.x - 0.08, Wake.w.y + 0.45)
+
+arrow from R2.e to Public.w "read only" above small color $ink
 ```
 
 - **One Fossil repo per artifact.** Each Repo Durable Object runs [go-libfossil](https://github.com/danmestas/go-libfossil) compiled to WebAssembly with TinyGo (about 0.75 MB gzipped) over `ctx.storage.sql` inside one SQLite transaction per request.
-- **Capability links and invite-only accounts.** Read, clean, comment, and edit tokens live in the URL fragment (`#...`), never sent to servers. Invite-only accounts get a web library, full-text search, named sharing, starred items, collections, and a 30-day recycle bin.
-- **Sandboxed viewer.** Pages render inside an opaque-origin iframe with a per-response CSP nonce blocking external resource loads, optional `window.artifact` storage and publishing API, built-in Pikchr diagram rendering, and embedded house fonts.
+- **Capability links and invite-only accounts.** Read, clean, comment, and edit tokens live in the URL fragment (`#...`), never sent to servers. Invite-only accounts get a web library, full-text search, named sharing, collection sibling navigation, version diffs, optional revocable short links, and a 30-day recycle bin.
+- **Sandboxed viewer.** Pages render inside an opaque-origin iframe with a per-response CSP nonce blocking external resource loads, multi-page `?page=` navigation, optional `window.artifact` storage and publishing API, built-in Pikchr rendering, and embedded house fonts.
 - **Public snapshots.** Owners can publish an immutable snapshot of any exact check-in to a separate static origin (`artifact-pages`) with no private history or secrets.
 
 Full design and safety model: [docs/architecture.md](docs/architecture.md).
@@ -98,7 +125,7 @@ Landing a branch onto `trunk` runs `ci/deploy.yml` (full checks, Chrome/PDF brow
 | [docs/agent-harnesses.md](docs/agent-harnesses.md) | Install publishing skills and rules for Claude Code, OMP, Codex, Cursor, Windsurf, and generic agents |
 | [docs/developing.md](docs/developing.md) | Local development, TinyGo WASM engine build rules, test suites, and Zeitforge CI |
 | [docs/cli.md](docs/cli.md) | Full CLI commands, flags, icons, shared-link previews, lifecycle rules, and direct Fossil workflow |
-| [docs/http-api.md](docs/http-api.md) | Artifact, bundle, blob, discussion, attachment, publication, and Fossil sync routes plus limits |
+| [docs/http-api.md](docs/http-api.md) | Artifact, bundle, blob, short-link, discussion, attachment, publication, and Fossil sync routes |
 | [docs/accounts-api.md](docs/accounts-api.md) | Invite-only sign-in, sessions, library and inventory queries, sharing grants, guest discussion, activity |
 | [docs/search-api.md](docs/search-api.md) | Remote CLI and `GET /api/search` scopes, highlight offsets, coverage, and owner backfill |
 | [docs/architecture.md](docs/architecture.md) | Durable Object storage, `window.artifact`, Pikchr and house fonts, R2 blob/attachment pointers, safety model |
@@ -106,20 +133,4 @@ Landing a branch onto `trunk` runs `ci/deploy.yml` (full checks, Chrome/PDF brow
 
 Agent skills live under `skills/` (`publish-html-page`, `artifact-design`, `artifact-runtime`, `artifact-diagrams`, `artifact-dataviz`, `pikchr`, `self-host-publisher`). Remote agents can fetch `/llms.txt` or open `/agent-setup.html` on any deployed instance.
 
-## Repo layout
-
-```
-.
-├── ci/                    Zeitforge CI pipelines (test.yml, deploy.yml)
-├── src/                   Cloudflare Worker, Repo & Registry DOs, auth, blobs, search, wake, public-site
-├── fossil/                go-libfossil WASM engine, dosql driver, goroot.patch, native fsclient
-├── public/                Viewer shell, clean shell, library UI, client, Pikchr wasm, house fonts, llms.txt
-├── scripts/               CLI (publish-html.mjs), test runner, deploy.sh, watch, responder, preview builder
-├── test/                  unit/ (parallel), e2e/ (Wrangler), browser/ (Chrome QA), helpers/
-├── docs/                  Guides, API references, architecture, and brand icons
-├── skills/                Agent publishing, design, runtime, diagram, and self-hosting skills
-├── agent-harnesses/       Rule and prompt fragments for non-skill harnesses
-├── wrangler.jsonc         Main Worker, Durable Objects, R2, cron, and static assets config
-├── wrangler.public.jsonc  Isolated static Worker for public snapshots (artifact-pages)
-└── wrangler.workerd.jsonc Self-hosted workerd cluster Worker config
-```
+[Changes](CHANGELOG.md) | [Security](SECURITY.md)
