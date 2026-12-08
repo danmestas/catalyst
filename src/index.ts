@@ -116,6 +116,21 @@ function missingReply(paths: string[]): Response {
 }
 
 type Actor = Awaited<ReturnType<typeof identity>>;
+type AccessAuthority = 'owner' | 'instance-owner' | 'named-editor' | 'named-reader' | 'edit-link' | 'comment-link' | 'read-link' | 'clean-link';
+
+/** Why the caller holds `role` on this artifact (never returned when unauthorized). */
+function accessAuthority(actor: Actor, entry: Entry | null, role: AccessRole): AccessAuthority {
+  if (actor.legacy) return 'instance-owner';
+  if (actor.user) {
+    if (entry?.ownerId === actor.user.id) return 'owner';
+    if (actor.user.role === 'owner') return 'instance-owner';
+    return role === 'write' ? 'named-editor' : 'named-reader';
+  }
+  if (role === 'write') return 'edit-link';
+  if (role === 'comment') return 'comment-link';
+  if (role === 'clean') return 'clean-link';
+  return 'read-link';
+}
 /** Who an upload counts for: the instance owner's bearer token, or an account. */
 const principal = (actor: Actor) => (actor.user ? `user:${actor.user.id}` : 'owner');
 /** Uploads a commit to artifact `id` may use: its edit link's, and the caller's own. */
@@ -647,7 +662,7 @@ interface UpdateBody {
  * blobs come from the view the Repo stored before it slept. Discussion shows
  * as empty, and history beyond the newest version is not served.
  */
-async function serveDormant(req: Request, env: Env, entry: Entry, rest: string, who: Caller, canManage: boolean): Promise<Response> {
+async function serveDormant(req: Request, env: Env, entry: Entry, rest: string, who: Caller, actor: Actor, canManage: boolean): Promise<Response> {
   const id = entry.id;
   const hashes = await registry(env).dormantHashes(id);
   const role = hashes ? await dormantRole(hashes, who) : null;
@@ -659,9 +674,12 @@ async function serveDormant(req: Request, env: Env, entry: Entry, rest: string, 
   if (at && !tip.startsWith(at)) return json({ error: 'this page is dormant: only its newest version is available', code: 'dormant' }, 409);
   if (rest === '') {
     if (url.searchParams.has('tip')) return json({ tip });
-    if (role === 'clean') return json({ id, title: entry.title, icon: entry.icon ?? 'document', role, tip, canComment: false, canModerate: false, guestDiscussion: false, dormant: true });
+    const authority = accessAuthority(actor, entry, role);
+    const readOnly = actor.user?.credential_access === 'read';
+    if (role === 'clean') return json({ id, title: entry.title, icon: entry.icon ?? 'document', role, authority, tip, canComment: false, canModerate: false, guestDiscussion: false, dormant: true });
     return json({
-      ...view.info, id, title: entry.title, icon: entry.icon ?? 'document', collection: entry.collection ?? null, embeddable: !!entry.embeddable, role, expiresAt: null, canManage,
+      ...view.info, id, title: entry.title, icon: entry.icon ?? 'document', collection: entry.collection ?? null, embeddable: !!entry.embeddable, role, authority, expiresAt: null, canManage,
+      ...(readOnly ? { credentialAccess: 'read' } : {}),
       // A comment link or the edit link may still comment: posting wakes the page.
       canComment: role === 'comment' || role === 'write', canModerate: role === 'comment' || role === 'write',
       guestDiscussion: false, attached: null, dormant: true, dormantAt: isoOrNull(entry.dormantAt ?? null),
@@ -736,7 +754,7 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
     // Reading a dormant page is answered from its view and never wakes it.
     // Anything else (an edit, a comment, saved data, a link change, Wake)
     // rebuilds the repository first and then runs as usual.
-    if (method === 'GET' || method === 'HEAD') return serveDormant(req, env, entry, rest, who, canManage);
+    if (method === 'GET' || method === 'HEAD') return serveDormant(req, env, entry, rest, who, actor, canManage);
     // Only comment or edit authority may wake it: a reader or a stranger
     // cannot pull a page out of dormancy by posting at it.
     const hashes = await registry(env).dormantHashes(id);
@@ -762,13 +780,14 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
         if (!meta) return json({ error: 'not found', code: 'not_found' }, 404);
         if (!tipReply.ok || !tipReply.result) return reply(tipReply);
         return json({
-          id, title: meta.title, icon: entry?.icon ?? 'document', role: 'clean',
+          id, title: meta.title, icon: entry?.icon ?? 'document', role: 'clean', authority: accessAuthority(actor, entry, role),
           tip: tipReply.result.tip, canComment: false, canModerate: false, guestDiscussion: false,
         });
       }
       const r = (await stub.op(who, { op: 'info' })) as FossilReply<Record<string, unknown>>;
       if (!r.ok) return reply(r);
       const readOnly = actor.user?.credential_access === 'read';
+      const authority = accessAuthority(actor, entry, role);
       // A named account opening the page is a use; anonymous link holders are not.
       if (actor.user) ctx.waitUntil(registry(env).used(id));
       const [meta, readToken, commentToken, cleanToken, flag] = await Promise.all([
@@ -783,7 +802,8 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
         stub.op(who, { op: 'uvGet', name: ATTACHED_FILE }) as Promise<FossilReply<{ data: string | null }>>,
       ]);
       return json({
-        id, title: meta?.title, icon: entry?.icon ?? 'document', collection: entry?.collection ?? null, embeddable: !!entry?.embeddable, role, expiresAt: isoOrNull(meta?.expiresAt ?? null), ...r.result, canManage,
+        id, title: meta?.title, icon: entry?.icon ?? 'document', collection: entry?.collection ?? null, embeddable: !!entry?.embeddable, role, authority, expiresAt: isoOrNull(meta?.expiresAt ?? null), ...r.result, canManage,
+        ...(readOnly ? { credentialAccess: 'read' } : {}),
         // A read-link holder (or a read-role account) may discuss as a guest;
         // moderation stays with the existing comment and edit roles.
         canComment: role !== 'read' || !(await stub.guestByToken(guestToken(req) ? await sha256hex(guestToken(req)) : ''))?.blocked,
@@ -798,7 +818,7 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
       if (!b || !validFiles(b.files) || typeof b.parent !== 'string' || !b.parent) {
         return json({ error: 'Body must be JSON with parent (the check-in you started from) and files' }, 400);
       }
-      if (b.title !== undefined && actor.user && !canManage) return json({ error: 'Artifact owner required to rename' }, 403);
+      if (b.title !== undefined && actor.user && !canManage) return json({ error: 'Artifact owner required to rename', code: 'owner_required' }, 403);
       if ((await stub.role(who)) !== 'write') return reply(await stub.op(who, { op: 'commit' }));
       if (!validIcon(b.icon)) return json({ error: `icon must be null or one of: ${ICON_NAMES.join(', ')}` }, 400);
       if (!validProject(b.project)) return json({ error: PROJECT_ERROR }, 400);

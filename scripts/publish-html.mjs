@@ -367,6 +367,45 @@ function resolveLink(raw, { allowVersion = false } = {}) {
   return { base: url.origin, id: match[1], token: '', at, art };
 }
 
+/** Diagnose why a plain-URL account update was refused without collapsing distinct causes. */
+async function describeAccountUpdateError(link, error) {
+  if (error?.code === 'read_only_credential') {
+    return 'this personal API credential is read-only; create a full-access credential to update, or use the artifact edit link';
+  }
+  if (error?.code === 'owner_required') {
+    return 'this account is a named editor and cannot rename this artifact (omit --title or ask the owner)';
+  }
+  if (error?.status === 401) {
+    return 'HTML_PUBLISHER_TOKEN was rejected (invalid or revoked credential); check your API credential or use the artifact edit link';
+  }
+  if (error?.status === 404) {
+    try {
+      const res = await fetch(`${link.base}/api/session`, {
+        headers: link.art.auth ? { Authorization: link.art.auth } : {},
+        cache: 'no-store',
+        redirect: 'error',
+      });
+      if (res.ok) {
+        const session = await res.json().catch(() => null);
+        if (session && !session.user && !session.legacy) {
+          return 'HTML_PUBLISHER_TOKEN was rejected (invalid, revoked, or disabled account); check your API credential or use the artifact edit link';
+        }
+        if (session?.credentialAccess === 'read') {
+          return 'this personal API credential is read-only and has no access to this artifact; create a full-access credential or use the artifact edit link';
+        }
+      }
+    } catch {
+      // Fall through to the artifact-level message when /api/session is unavailable.
+    }
+    return 'artifact not found or this account has no access to it; use its edit link';
+  }
+  if (error?.status === 403) {
+    const detail = error?.message && !/^request failed/i.test(error.message) ? ` (${error.message})` : '';
+    return `this account cannot edit this artifact${detail}; use its edit link`;
+  }
+  return error?.message || 'update failed';
+}
+
 async function update() {
   const [rawUrl, filePath] = positional;
   if (!rawUrl || !filePath) die('usage: update <edit-or-plain-url> <file.html | dir>');
@@ -376,12 +415,20 @@ async function update() {
   let current;
   try { current = await link.art.info(); }
   catch (error) {
-    if (!link.token && (error.status === 403 || error.status === 404)) die('this account cannot edit this artifact; use its edit link');
+    if (!link.token && (error.status === 401 || error.status === 403 || error.status === 404)) {
+      die(await describeAccountUpdateError(link, error));
+    }
     throw error;
   }
-  const { tip, role, readToken, commentToken, cleanToken } = current;
-  if (role !== 'write') die(link.token ? `this is a ${role} link; updating needs the edit link`
-    : 'this account cannot edit this artifact; use its edit link');
+  const { tip, role, credentialAccess, readToken, commentToken, cleanToken } = current;
+  if (!link.token && credentialAccess === 'read') {
+    die('this personal API credential is read-only; create a full-access credential to update, or use the artifact edit link');
+  }
+  if (role !== 'write') {
+    die(link.token
+      ? `this is a ${role} link; updating needs the edit link`
+      : `this account has ${role} access only and cannot edit this artifact; use its edit link`);
+  }
   let result;
   try {
     result = await link.art.publish(tip, files, flagValue('--message') ?? `Update ${basename(filePath)}`, {
@@ -389,7 +436,9 @@ async function update() {
     });
   } catch (e) {
     if (e instanceof ConflictError) die(`${e.message}. Nothing was saved.`, 3);
-    if (!link.token && (e.status === 403 || e.status === 404)) die('this account cannot edit this artifact; use its edit link');
+    if (!link.token && (e.status === 401 || e.status === 403 || e.status === 404)) {
+      die(await describeAccountUpdateError(link, e));
+    }
     die(e.message);
   }
   // The read link: it opens the newest version, which is the one just saved.

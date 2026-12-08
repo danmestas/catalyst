@@ -607,6 +607,17 @@ function el(tag, props = {}, ...children) {
  * signed-in account cookie (`accountInfo`) supplies management and link
  * generation rights.
  */
+const AUTHORITY_LABELS = {
+  owner: 'Owner',
+  'instance-owner': 'Instance owner',
+  'named-editor': 'Named editor',
+  'named-reader': 'Named viewer',
+  'edit-link': 'Edit link',
+  'comment-link': 'Comment link',
+  'read-link': 'Read link',
+  'clean-link': 'Clean read link',
+};
+
 function shareAuthority() {
   const canManage = Boolean(info?.canManage || accountInfo?.canManage);
   const canWrite = Boolean(info?.role === 'write' || accountInfo?.role === 'write');
@@ -616,7 +627,13 @@ function shareAuthority() {
   const cleanToken = info?.cleanToken || accountInfo?.cleanToken || '';
   const editToken = (info?.role === 'write' && link?.token) ? link.token : sessionEditToken;
   const useAccountManage = info?.role !== 'write' && Boolean(accountInfo?.canManage || accountInfo?.role === 'write');
-  return { canManage, canWrite, canEditLink, readToken, commentToken, cleanToken, editToken, useAccountManage };
+  const accountAuthority = link?.token ? (accountInfo?.authority ?? '') : (info?.authority ?? '');
+  const editAuthority = canManage
+    ? (accountAuthority === 'instance-owner' ? 'instance-owner' : 'owner')
+    : (accountAuthority === 'named-editor' ? 'named-editor'
+      : (info?.role === 'write' && link?.token ? 'edit-link' : ''));
+  const authorityLabel = AUTHORITY_LABELS[editAuthority] || AUTHORITY_LABELS[info?.authority] || '';
+  return { canManage, canWrite, canEditLink, readToken, commentToken, cleanToken, editToken, useAccountManage, accountAuthority, editAuthority, authorityLabel };
 }
 
 /**
@@ -673,11 +690,12 @@ function renderChrome() {
   const role = writer ? 'Can edit' : can.commentBox ? 'Can comment' : 'View only';
   $('role').textContent = role;
   $('role').className = writer ? 'role-write' : 'role-read';
-  $('titleHint').textContent = role;
+  const auth = shareAuthority();
+  const accountManage = auth.canManage;
+  $('titleHint').textContent = writer && auth.authorityLabel ? auth.authorityLabel : role;
   $('titleHint').hidden = false;
   $('commentForm').hidden = !can.commentBox || $('threadPanel').dataset.mode !== 'draft';
   // Named viewers and editors see an account role; capability links manage by token.
-  const accountManage = shareAuthority().canManage;
   $('deleteBtn').hidden = !writer || (!link.token && !accountManage);
   $('uploadFilesBtn').hidden = $('uploadFolderBtn').hidden = !writer;
   $('renameBtn').hidden = $('expirationBtn').hidden = $('archiveBtn').hidden = !accountManage;
@@ -709,12 +727,17 @@ function renderChrome() {
  */
 function renderAuthority() {
   const note = $('authorityNote');
-  const accountManage = shareAuthority().canManage;
+  const auth = shareAuthority();
+  const accountManage = auth.canManage;
   const viaLink = !!link.token;
+  const managerRole = auth.accountAuthority === 'instance-owner' ? 'instance owner' : 'owner';
   let text = '';
-  if (accountManage && viaLink) text = 'Signed in with management access. This link also grants its own access on its own.';
-  else if (accountManage) text = 'Signed in with management access.';
+  if (accountManage && viaLink) text = `Signed in as ${managerRole} (management access). This link also grants its own access on its own.`;
+  else if (accountManage) text = `Signed in as ${managerRole} (can edit and manage).`;
+  else if (!viaLink && info.role === 'write') text = 'Signed in as a named editor. You can upload new versions; renaming, sharing, and expiration belong to the owner.';
+  else if (!viaLink) text = 'Signed in as a named viewer. Renaming, sharing, and expiration belong to the owner.';
   else if (viaLink && info.role === 'write') text = 'Opened with an edit link. Renaming and expiration belong to the artifact owner in the library.';
+  else if (viaLink && auth.accountAuthority === 'named-editor') text = 'Signed in as a named editor. This link also grants its own access on its own.';
   else if (viaLink) text = 'Opened with a capability link. People and snapshots are managed by the owner in the library.';
   note.textContent = text;
   note.hidden = !text;
@@ -3331,6 +3354,16 @@ $('publishPublic').addEventListener('click', async () => {
 function renderShare() {
   const auth = shareAuthority();
   guestUI.render();
+  const shareNote = $('shareAuthorityNote');
+  if (shareNote) {
+    let text = '';
+    if (auth.canManage) text = `Your access: ${auth.authorityLabel || 'Owner'} (can edit and manage).`;
+    else if (auth.editAuthority === 'named-editor') text = 'Your access: Named editor (can edit; sharing and management belong to the owner).';
+    else if (auth.editAuthority === 'edit-link') text = 'Your access: Edit link (can edit content and manage links).';
+    else if (info?.authority === 'named-reader') text = 'Your access: Named viewer (view only).';
+    shareNote.textContent = text;
+    shareNote.hidden = !text;
+  }
   $('publishPublic').disabled = publicationBusy;
   $('publishPublic').textContent = publicationBusy ? 'Working…' : `Publish version ${shortId(shown.checkin)}`;
   if (auth.canManage) {
