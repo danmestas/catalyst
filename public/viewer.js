@@ -4,24 +4,26 @@
 // over postMessage; the access token never enters the iframe, and neither does
 // any account identity.
 
-import { Artifact, ConflictError, parseFragment, fragment, readFileList } from './client.js';
+import { Artifact, parseFragment, fragment } from './client.js';
 import { renderPikchr } from './diagrams.js';
-import { zip } from './zip.js';
 import { setArtifactFavicon, resolveIcon } from './icons.js';
-import { preparePublication } from './export.js';
 import { anchorFor, arrange, attachmentDisplay, boundedContext, bubblePlacement, clock, contextLine, controls, decodePointAnchor, editable, encodePointAnchor, filterThreads, findQuotes, pageContext, responderNote, responderProgress, searchThreads, sortThreads, thread, threadLink } from './comments.js';
 import { guestPanel } from './guest-panel.js';
 import { typeOf } from './blobs.js';
 import { pagePins } from './page-pins.js';
 import { pageAppearance } from './page-appearance.js';
 import { backdropColor, pageBackdrop, chooseCanvas } from './backdrop.js';
-import { COPY_MAX_BYTES, COPY_PRINT_CSS, pageRenderedCopy, prepareRenderedCopy, printRenderedCopy } from './rendered-copy.js';
+import { COPY_PRINT_CSS, pageRenderedCopy } from './rendered-copy.js';
 import { artifactNavigationTarget, pageArtifactLinks, pageUrlWith } from './artifact-links.js';
 import { buildSandboxDocument, fetchTextBlobs as fetchBundleTextBlobs, htmlPagesOf, selectEntry } from './sandbox-doc.js';
 import { safeReturnTo, signinUrl, threadRef } from './auth-return.js';
 import { createDraftStore } from './comment-drafts.js';
+import { $, ago, confirmDialog, el, notice, shortId, submitOnModEnter } from './viewer/dom.js';
+import { createManageController } from './viewer/manage.js';
+import { createShareController } from './viewer/share.js';
+import { createSidebarController } from './viewer/sidebar.js';
+import { createExportController } from './viewer/export.js';
 
-const $ = id => document.getElementById(id);
 const NONCE = document.querySelector('meta[name="artifact-nonce"]')?.content ?? '';
 const WATCH_MS = 60_000;
 const COMMENT_WATCH_MS = 5_000;
@@ -306,34 +308,18 @@ function forgetAccount(previous = null) {
     draftStore.clearAll(); // a different account must inherit no tab draft realm
     clearIdentityDrafts(previousPrincipal);
   }
-  libraryCache = { at: 0, items: null, error: '', accountId: null };
   accountInfo = null;
   accountInfoEpoch = -1;
   accountInfoId = '';
   sessionEditToken = '';
-  people = { grants: [], users: [], ownerId: '' };
-  peopleLoaded = false;
-  $('peopleForm').reset();
   for (const id of ['renameDialog', 'expirationDialog', 'confirmDialog']) {
     const dialog = $(id);
     if (dialog.open) dialog.close();
     dialog.querySelector('form')?.reset();
   }
-  publications = [];
-  publicationCursor = '';
-  sidebarUnavailable = true;
-  setNav(false);
-  $('navBtn').hidden = true;
-  shareTab = 'links';
-  cleanModeChecked = false;
-  $('shareTabs').hidden = true;
-  $('peopleSection').hidden = true;
-  $('publicationSection').hidden = true;
-  $('libraryLinkSlot').replaceChildren();
-  $('peopleList').replaceChildren();
+  shareUI.resetAccount();
+  sidebarUI.resetAccount();
   guestUI.resetManagement();
-  $('recentList').replaceChildren();
-  $('recentStatus').textContent = '';
   // The content role came from the link and still stands; management came from
   // the cookie and may not. Drop it now, then ask the server again rather than
   // trusting a page restored under another identity.
@@ -561,43 +547,12 @@ async function render() {
 
 // ─── Chrome: the bar above the page ─────────────────────────────────────────
 
-const shortId = uuid => uuid.slice(0, 10);
-
-function ago(iso) {
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 45) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
 function linkWith(token, at = '') {
   return location.origin + location.pathname + fragment({ token, at });
 }
 
 function cleanLinkWith(token) {
   return `${location.origin}/c/${location.pathname.slice(3)}#${token}`;
-}
-
-function submitOnModEnter(textarea, form) {
-  textarea.addEventListener('keydown', e => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !textarea.readOnly) {
-      e.preventDefault();
-      form.requestSubmit();
-    }
-  });
-}
-
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    // Hyphenated names are attributes, not properties: assigning them would
-    // create a stray JS field and leave an element with no accessible name.
-    if (key.includes('-') || key.includes(':')) node.setAttribute(key, value);
-    else node[key] = value;
-  }
-  node.append(...children.filter(c => c != null));
-  return node;
 }
 
 /**
@@ -1665,8 +1620,7 @@ function revalidateAccount() {
     if (!id) return;
     // A page restored for another account (or a first confirmation) has no
     // account chrome or inventory yet: build both, never reuse the old ones.
-    if (sidebarUnavailable) { showAccountChrome(); loadLibrary(); }
-    else if (navOpen) loadLibrary();
+    sidebarUI.onRevalidate();
     if (!$('shareMenu').hidden && !$('guestManagement').hidden) guestUI.loadGuests(false, { revalidateOnly: true });
   });
 }
@@ -2587,834 +2541,49 @@ function renderVersions() {
   if (active && inspectorMode === 'history') $('historyPanel').querySelector('.panel-scroll').scrollTop = Math.max(0, active.offsetTop - 48);
 }
 
-// ─── Manage: rename, expiration, archive (signed-in management only) ───────
+// ─── Manage, Share, Sidebar, and Export controllers ────────────────────────
 
-/** A same-origin cookie call. Never a capability Authorization header. */
-async function manageRequest(path, { method = 'GET', body, allowWrite = false } = {}) {
-  // Reads may use the page's last confirmed identity; a write revalidates it
-  // first so a restored page cannot change an artifact after sign-out.
-  if (method !== 'GET' && !(await managementAuthorization({ allowWrite }))) {
-    throw new Error('Sign in to manage this artifact.');
-  }
-  const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
-  const response = await fetch(path, {
-    method, headers, credentials: 'same-origin', cache: 'no-store',
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const detail = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) throw new Error(typeof detail?.error === 'string' ? detail.error : `Request failed (HTTP ${response.status}).`);
-  return detail;
-}
-const managePath = suffix => `/api/artifacts/${encodeURIComponent(art.id)}/${suffix}`;
-
-function dialogClose(dialog) { if (dialog.open) dialog.close(); }
-for (const dialog of [$('renameDialog'), $('expirationDialog'), $('confirmDialog')]) {
-  dialog.addEventListener('click', e => { if (e.target === dialog) dialogClose(dialog); });
-  for (const button of dialog.querySelectorAll('[data-close]')) button.addEventListener('click', () => dialogClose(dialog));
-}
-
-function localDateTimeValue(iso) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-$('renameBtn').addEventListener('click', () => {
-  closePopovers();
-  $('renameTitle').value = info.title || '';
-  $('renameStatus').textContent = '';
-  $('renameDialog').showModal();
-  $('renameTitle').focus();
-  $('renameTitle').select();
+const manageUI = createManageController({
+  getArt: () => art,
+  getInfo: () => info,
+  getShown: () => shown,
+  getLink: () => link,
+  getEpoch: () => identityEpoch,
+  getAccountId: () => accountId,
+  stillCurrent,
+  shareAuthority,
+  managementAuthorization,
+  closePopovers,
+  renderChrome,
+  renderShare: () => shareUI.renderShare(),
+  loadLibrary: force => sidebarUI.loadLibrary(force),
+  reload,
 });
-$('renameForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  if (!shareAuthority().canManage) return;
-  const title = $('renameTitle').value.trim();
-  if (!title) { $('renameStatus').textContent = 'A title is required.'; return; }
-  const submit = $('renameForm').querySelector('[type=submit]');
-  submit.disabled = $('renameTitle').readOnly = true;
-  $('renameStatus').textContent = 'Saving…';
-  const epoch = identityEpoch, owner = accountId;
-  try {
-    await manageRequest(managePath('manage'), { method: 'PATCH', body: { title } });
-    if (!stillCurrent(epoch, owner)) return; // another account owns this page now
-    info.title = title;
-    $('renameStatus').textContent = 'Saved.';
-    renderChrome();
-    dialogClose($('renameDialog'));
-    notice('Title saved.');
-  } catch (err) {
-    if (!stillCurrent(epoch, owner)) return;
-    $('renameStatus').textContent = `Could not rename: ${err.message}`;
-  } finally {
-    submit.disabled = $('renameTitle').readOnly = false;
-  }
+const { manageRequest, managePath } = manageUI;
+
+const shareUI = createShareController({
+  getArt: () => art,
+  setArt: next => { art = next; },
+  getInfo: () => info,
+  getAccountInfo: () => accountInfo,
+  getShown: () => shown,
+  getLink: () => link,
+  setLink: next => { link = next; },
+  getSessionEditToken: () => sessionEditToken,
+  setSessionEditToken: next => { sessionEditToken = next; },
+  getEpoch: () => identityEpoch,
+  getAccountId: () => accountId,
+  stillCurrent,
+  shareAuthority,
+  confirmAccount,
+  managementAuthorization,
+  manageRequest,
+  managePath,
+  linkWith,
+  cleanLinkWith,
+  getGuestUI: () => guestUI,
 });
-
-$('expirationBtn').addEventListener('click', () => {
-  closePopovers();
-  $('expiryMode').value = info.expiresAt ? 'date' : 'never';
-  $('expiryDate').value = info.expiresAt ? localDateTimeValue(info.expiresAt) : '';
-  $('expiryDate').disabled = $('expiryMode').value === 'never';
-  $('expiryDateLabel').hidden = $('expiryMode').value === 'never';
-  $('expirationStatus').textContent = info.expiresAt
-    ? `Currently expires ${new Date(info.expiresAt).toLocaleString()}.`
-    : 'This artifact does not expire.';
-  $('expirationDialog').showModal();
-  if ($('expiryMode').value === 'date') $('expiryDate').focus(); else $('expiryMode').focus();
-});
-$('expiryMode').addEventListener('change', () => {
-  const never = $('expiryMode').value === 'never';
-  $('expiryDate').disabled = never;
-  $('expiryDateLabel').hidden = never;
-  if (!never) $('expiryDate').focus();
-});
-$('expirationForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  if (!shareAuthority().canManage) return;
-  let expiresAt;
-  if ($('expiryMode').value === 'never') expiresAt = null;
-  else {
-    const chosen = new Date($('expiryDate').value);
-    if (!chosen.getTime()) { $('expirationStatus').textContent = 'Choose a date and time, or choose Never expires.'; return; }
-    if (chosen.getTime() <= Date.now()) { $('expirationStatus').textContent = 'Choose a time in the future.'; return; }
-    expiresAt = chosen.toISOString();
-  }
-  const submit = $('expirationForm').querySelector('[type=submit]');
-  submit.disabled = true;
-  $('expirationStatus').textContent = 'Saving…';
-  const epoch = identityEpoch, owner = accountId;
-  try {
-    const result = await manageRequest(managePath('manage'), { method: 'PATCH', body: { expiresAt } });
-    if (!stillCurrent(epoch, owner)) return;
-    info.expiresAt = expiresAt;
-    renderShare();
-    dialogClose($('expirationDialog'));
-    notice(result?.expirationPending ? 'Expiration update accepted. The library is still updating.' : expiresAt ? 'Expiration saved.' : 'Expiration cleared.');
-  } catch (err) {
-    if (!stillCurrent(epoch, owner)) return;
-    $('expirationStatus').textContent = `Could not save: ${err.message}`;
-  } finally {
-    submit.disabled = false;
-  }
-});
-
-function confirmDialog({ title, body, confirmLabel, danger = false, typed = '' }) {
-  return new Promise(resolve => {
-    const dialog = $('confirmDialog');
-    const form = $('confirmForm');
-    const input = $('confirmTyped');
-    const status = $('confirmStatus');
-    const submit = $('confirmSubmit');
-    $('confirmHeading').textContent = title;
-    $('confirmBody').textContent = body;
-    submit.textContent = confirmLabel;
-    submit.className = danger ? 'danger' : 'primary';
-    $('confirmTypedLabel').hidden = !typed;
-    $('confirmTypedPrompt').textContent = typed ? `Type ${typed} to confirm` : '';
-    input.required = !!typed;
-    input.value = '';
-    status.hidden = true;
-    status.textContent = '';
-    let settled = false;
-    const finish = ok => {
-      if (settled) return;
-      settled = true;
-      form.removeEventListener('submit', onSubmit);
-      dialog.removeEventListener('close', onClose);
-      if (dialog.open) dialogClose(dialog);
-      resolve(ok);
-    };
-    const onSubmit = e => {
-      e.preventDefault();
-      if (typed && input.value.trim() !== typed) {
-        status.textContent = `Type ${typed} to confirm.`;
-        status.hidden = false;
-        input.focus();
-        return;
-      }
-      finish(true);
-    };
-    const onClose = () => finish(false);
-    form.addEventListener('submit', onSubmit);
-    dialog.addEventListener('close', onClose);
-    dialog.showModal();
-    $('confirmCancel').focus();
-  });
-}
-
-$('archiveBtn').addEventListener('click', async () => {
-  closePopovers();
-  if (!shareAuthority().canManage) return;
-  // The artifact info carries no archive flag, so archive is a one-way action
-  // here; Archived in the library is where it is restored.
-  const ok = await confirmDialog({
-    title: 'Archive artifact',
-    body: `Archive “${info.title}”? It leaves the library, but its links keep working. You can restore it from Archived in the library.`,
-    confirmLabel: 'Archive',
-  });
-  if (!ok) return;
-  const button = $('archiveBtn');
-  button.disabled = true;
-  button.setAttribute('aria-busy', 'true');
-  try {
-    await manageRequest(managePath('manage'), { method: 'PATCH', body: { archived: true } });
-    button.textContent = 'Archived';
-    button.title = 'Archived — restore from Archived in the library';
-    notice('Archived. It leaves the library and its links keep working.');
-    loadLibrary(true);
-  } catch (err) {
-    button.disabled = false;
-    notice(`Could not archive: ${err.message}`);
-  } finally {
-    button.removeAttribute('aria-busy');
-  }
-});
-
-// ─── People: named access, from the sharing endpoint ───────────────────────
-
-let people = { grants: [], users: [], ownerId: '' };
-let peopleLoading = false; // a refresh of the list is in flight
-let peopleSaving = false;  // a grant change is in flight
-let peopleError = '';
-let peopleLoaded = false;
-
-function personName(user) {
-  return user.name && user.name !== user.email ? user.name : user.email || 'Signed-in account';
-}
-
-async function loadPeople(refetch = false) {
-  if (!shareAuthority().canManage) return false;
-  if (peopleLoading) return false;
-  if (peopleLoaded && !refetch) { renderPeople(); return true; }
-  peopleLoading = true;
-  $('peopleError').hidden = true;
-  $('peopleStatus').textContent = peopleSaving ? 'Saving access…' : 'Loading people…';
-  const epoch = identityEpoch, owner = accountId;
-  let ok = false;
-  try {
-    // People are account data: confirm the cookie still owns this page first.
-    if (!(await confirmAccount({ fresh: true }))) throw new Error('Sign in to see who has access.');
-    if (!stillCurrent(epoch, owner)) return false; // a newer identity owns this panel now
-    const next = await manageRequest(managePath('sharing'));
-    if (!stillCurrent(epoch, owner)) return false;
-    people = next;
-    peopleLoaded = true;
-    peopleError = '';
-    ok = true;
-  } catch (err) {
-    if (!stillCurrent(epoch, owner)) return false;
-    peopleError = err.message;
-  } finally {
-    peopleLoading = false;
-    $('peopleStatus').textContent = peopleSaving ? 'Saving access…' : '';
-    renderPeople();
-  }
-  return ok;
-}
-
-function renderPeople() {
-  syncShareTabs();
-  if (!shareAuthority().canManage) return;
-  const busy = peopleLoading || peopleSaving;
-  $('peopleError').textContent = peopleError;
-  $('peopleError').hidden = !peopleError;
-  const byId = new Map(people.users.map(u => [u.id, u]));
-  $('peopleList').replaceChildren(...people.grants.map(grant => {
-    const user = byId.get(grant.userId) ?? grant;
-    const permission = el('select', { className: 'permission', 'aria-label': `Permission for ${personName(user)}` },      el('option', { value: 'read', textContent: 'Can view' }), el('option', { value: 'write', textContent: 'Can edit' }));
-    permission.value = grant.permission;
-    permission.disabled = busy;
-    permission.addEventListener('change', () => saveGrant(grant.userId, permission.value, permission));
-    const remove = el('button', { type: 'button', className: 'remove', textContent: 'Remove', disabled: busy });
-    remove.setAttribute('aria-label', `Remove access for ${personName(user)}`);
-    remove.addEventListener('click', () => saveGrant(grant.userId, null, remove));
-    return el('div', { className: 'person-row' },
-      el('span', { className: 'person-name' }, el('strong', { textContent: personName(user) }), el('small', { textContent: [user.email && user.email !== personName(user) ? user.email : '', user.status === 'invited' ? 'Invited — waiting for sign-in' : user.status === 'disabled' ? 'Suspended' : ''].filter(Boolean).join(' · ') })),
-      permission, remove);
-  }));
-  if (!people.grants.length) $('peopleList').append(el('p', { className: 'hint', textContent: 'No one else has named access yet.' }));
-
-  // Only people who could actually be granted access, from the same endpoint.
-  const granted = new Set(people.grants.map(g => g.userId));
-  $('peoplePick').replaceChildren(el('option', { value: '', textContent: 'Choose a person…' }),
-    ...people.users.filter(u => !granted.has(u.id)).map(u => el('option', { value: u.id, textContent: personName(u) + (u.status === 'invited' ? ' — Invited' : '') })));
-  const eligible = people.users.some(u => !granted.has(u.id));
-  $('peopleForm').hidden = !eligible;
-  $('peoplePick').disabled = busy;
-  $('peoplePermission').disabled = busy;
-  $('peopleForm').querySelector('[type=submit]').disabled = busy;
-}
-
-async function saveGrant(userId, permission, control) {
-  if (peopleLoading || peopleSaving || !shareAuthority().canManage) return;
-  peopleSaving = true;
-  peopleError = '';
-  control.disabled = true;
-  $('peopleStatus').textContent = permission ? 'Saving access…' : 'Removing access…';
-  const epoch = identityEpoch, owner = accountId;
-  renderPeople();
-  try {
-    await manageRequest(managePath('sharing'), { method: 'PUT', body: { userId, permission } });
-    if (!stillCurrent(epoch, owner)) return; // a newer identity owns this panel now
-    // The save is authoritative for its own row: show it at once, then confirm
-    // it against the server. The refresh is a separate read, not blocked by
-    // this write's lock, so the successful change is never left stale.
-    applyGrant(userId, permission);
-    renderPeople();
-    const refreshed = await loadPeople(true);
-    if (!stillCurrent(epoch, owner)) return;
-    $('peopleStatus').textContent = refreshed
-      ? (permission ? 'Access saved.' : 'Access removed. Any capability link they hold keeps working.')
-      : 'Saved. The list could not be refreshed; reopen Share to reload it.';
-    notice(permission ? 'Named access saved.' : 'Named access removed.');
-  } catch (err) {
-    if (!stillCurrent(epoch, owner)) return;
-    peopleError = err.message;
-    $('peopleStatus').textContent = '';
-  } finally {
-    peopleSaving = false;
-    renderPeople();
-  }
-}
-
-/** The row state a confirmed grant change implies, shown before the refresh. */
-function applyGrant(userId, permission) {
-  const user = people.users.find(u => u.id === userId) ?? people.grants.find(g => g.userId === userId);
-  const grant = { userId, permission, ...(user?.email ? { email: user.email } : {}), ...(user?.name ? { name: user.name } : {}), ...(user?.status ? { status: user.status } : {}) };
-  people = {
-    ...people,
-    grants: permission ? [...people.grants.filter(g => g.userId !== userId), grant] : people.grants.filter(g => g.userId !== userId),
-  };
-  peopleLoaded = true;
-}
-
-$('peopleForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  if (peopleLoading || peopleSaving || !shareAuthority().canManage) return;
-  const userId = $('peoplePick').value;
-  if (!userId) { peopleError = 'Choose a person to add.'; renderPeople(); return; }
-  await saveGrant(userId, $('peoplePermission').value, $('peopleForm').querySelector('[type=submit]'));
-  $('peoplePick').value = '';
-});
-
-// ─── Share and export ──────────────────────────────────────────────────────
-
-let shareTab = 'links'; // 'links' | 'people' | 'public'
-let shareShowUrls = false;
-let cleanModeChecked = false;
-let moreLinksOpen = false;
-let guestCount = 0;
-
-function syncShareTabs() {
-  const canManage = shareAuthority().canManage;
-  if (!canManage) shareTab = 'links';
-  $('shareTabs').hidden = !canManage;
-  const peopleTotal = people.grants.length + guestCount;
-  $('peopleTabCount').textContent = peopleTotal ? String(peopleTotal) : '';
-  const livePubs = publications.filter(p => p.status === 'live').length;
-  $('publicTabCount').textContent = livePubs ? String(livePubs) : '';
-  for (const [name, tabId, paneId] of [
-    ['links', 'shareTabLinks', 'linksSection'],
-    ['people', 'shareTabPeople', 'peopleSection'],
-    ['public', 'shareTabPublic', 'publicationSection'],
-  ]) {
-    const selected = canManage ? shareTab === name : name === 'links';
-    $(tabId).setAttribute('aria-selected', String(selected));
-    $(paneId).hidden = !selected;
-  }
-}
-
-for (const [tabId, name] of [['shareTabLinks', 'links'], ['shareTabPeople', 'people'], ['shareTabPublic', 'public']]) {
-  $(tabId).addEventListener('click', () => {
-    shareTab = name;
-    syncShareTabs();
-  });
-}
-$('shareTabs').addEventListener('keydown', e => {
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  const tabs = ['shareTabLinks', 'shareTabPeople', 'shareTabPublic'];
-  const i = tabs.indexOf(document.activeElement?.id);
-  if (i < 0) return;
-  e.preventDefault();
-  const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
-  $(next).click();
-  $(next).focus();
-});
-$('toggleShareUrls').addEventListener('click', () => {
-  shareShowUrls = !shareShowUrls;
-  $('toggleShareUrls').setAttribute('aria-pressed', String(shareShowUrls));
-  $('toggleShareUrls').textContent = shareShowUrls ? 'Hide URLs' : 'Show URLs';
-  renderShare();
-});
-
-function chevronSvg() {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('width', '12');
-  svg.setAttribute('height', '12');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'm9 6 6 6-6 6');
-  svg.append(path);
-  return svg;
-}
-
-/** One compact labelled share row with a Copy button (URL input revealed on demand or clipboard fallback). */
-function shareRow(id, label, hint, value, { secret = false, qualifier = '' } = {}) {
-  const input = el('input', { id, readOnly: true, value, 'aria-label': `${label} URL` });
-  const copy = el('button', { type: 'button', textContent: 'Copy' });
-  const copyWrap = el('div', { className: shareShowUrls ? 'copy urls-open' : 'copy' }, input, copy);
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      copy.textContent = 'Copied';
-      setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
-    } catch {
-      copyWrap.classList.add('urls-open');
-      input.select();
-    }
-  });
-  const tag = qualifier || (secret ? 'Private' : '');
-  const head = el('div', { className: 'share-row-top' },
-    el('label', { htmlFor: id },
-      el('span', {}, label, tag ? el('span', { className: 'private', textContent: `· ${tag}` }) : null),
-      el('span', { className: 'hint', textContent: hint })),
-    shareShowUrls ? null : copyWrap);
-  return el('div', { className: 'share-row' }, head, shareShowUrls ? copyWrap : null);
-}
-
-function setKnownToken(key, value) {
-  if (info) { if (value) info[key] = value; else delete info[key]; }
-  if (accountInfo) { if (value) accountInfo[key] = value; else delete accountInfo[key]; }
-}
-
-async function linkMutation(suffix, method, artCall) {
-  const auth = shareAuthority();
-  if (auth.useAccountManage || !link?.token) return manageRequest(managePath(suffix), { method, allowWrite: true });
-  return artCall();
-}
-
-/**
- * The comment link, with a way to replace it when it leaks. The first click
- * asks; a second, within ten seconds, cuts off the old link. The state lives
- * outside the row because the Share menu re-renders while it is open.
- */
-let commentRenew = { state: 'idle', timer: 0, error: '' };
-function commentLinkRow(commentToken) {
-  const row = shareRow('commentLink', 'Comment link', 'Comment, attach files, resolve threads, and wake responders.', linkWith(commentToken), { secret: true });
-  const label = { idle: commentRenew.error || 'New link', asking: 'Old link stops working. Replace?', busy: 'Replacing…' }[commentRenew.state];
-  const renew = el('button', { type: 'button', className: 'renew text-btn', textContent: label, disabled: commentRenew.state === 'busy' });
-  renew.addEventListener('click', async () => {
-    clearTimeout(commentRenew.timer);
-    if (commentRenew.state === 'idle') {
-      commentRenew = { state: 'asking', error: '', timer: setTimeout(() => { commentRenew = { state: 'idle', timer: 0, error: '' }; renderShare(); }, 10000) };
-      renderShare();
-      return;
-    }
-    commentRenew = { state: 'busy', timer: 0, error: '' };
-    renderShare();
-    const epoch = identityEpoch, owner = accountId, id = art.id;
-    try {
-      const res = await linkMutation('comment-link', 'POST', () => art.newCommentLink());
-      if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-      setKnownToken('commentToken', res.commentToken);
-      commentRenew = { state: 'idle', timer: 0, error: '' };
-    } catch (e) {
-      if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-      commentRenew = { state: 'idle', timer: 0, error: `Could not replace: ${e.message}` };
-    }
-    renderShare();
-  });
-  row.append(el('div', { className: 'share-row-actions' }, renew));
-  return row;
-}
-
-let editLinkState = { busy: false, error: '' };
-async function rotateEditLink() {
-  if (editLinkState.busy) return;
-  const auth = shareAuthority();
-  if (!auth.canEditLink) return;
-  const ok = await confirmDialog({
-    title: auth.editToken ? 'Replace edit link?' : 'Generate a new edit link?',
-    body: 'This creates a new edit link and editor Fossil clone URL. Any previous edit link or editor Fossil clone credentials will stop working immediately.',
-    confirmLabel: auth.editToken ? 'Replace edit link' : 'Generate edit link',
-    danger: true,
-  });
-  if (!ok) return;
-  editLinkState = { busy: true, error: '' };
-  renderShare();
-  const epoch = identityEpoch, owner = accountId, id = art.id;
-  try {
-    const res = auth.canManage
-      ? await manageRequest(managePath('edit-link'), { method: 'POST' })
-      : await art.newEditLink();
-    if (auth.canManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-    if (info?.role === 'write' && link?.token) {
-      link = { ...link, token: res.editToken };
-      art = new Artifact(location.origin, art.id, res.editToken);
-      history.replaceState(null, '', fragment(link));
-      sessionEditToken = '';
-    } else {
-      sessionEditToken = res.editToken;
-    }
-    moreLinksOpen = true;
-    editLinkState = { busy: false, error: '' };
-    notice('New edit link generated. Previous edit links stopped working.');
-  } catch (e) {
-    if (auth.canManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-    editLinkState = { busy: false, error: `Could not generate edit link: ${e.message}` };
-  }
-  renderShare();
-}
-
-function editLinkRow(editToken) {
-  const row = shareRow('editLink', 'Edit link', 'Can publish new versions and delete. Share only with editors.', linkWith(editToken), { secret: true });
-  const renew = el('button', {
-    id: 'renewEditLink',
-    type: 'button',
-    className: 'renew text-btn',
-    textContent: editLinkState.busy ? 'Replacing…' : (editLinkState.error || 'New link'),
-    disabled: editLinkState.busy,
-  });
-  renew.addEventListener('click', () => rotateEditLink());
-  row.append(el('div', { className: 'share-row-actions' }, renew));
-  return row;
-}
-
-function generateEditLinkRow() {
-  const btn = el('button', {
-    id: 'generateEditLink',
-    type: 'button',
-    textContent: editLinkState.busy ? 'Generating…' : 'Generate',
-    disabled: editLinkState.busy,
-  });
-  btn.addEventListener('click', () => rotateEditLink());
-  const head = el('div', { className: 'share-row-top' },
-    el('label', { htmlFor: 'generateEditLink' },
-      el('span', {}, 'Edit link', el('span', { className: 'private', textContent: '· Private' })),
-      el('span', { className: 'hint', textContent: 'Publish new versions, delete, and clone with Fossil. Not stored — generating one replaces any previous edit link.' })),
-    el('div', { className: 'copy' }, btn));
-  const row = el('div', { className: 'share-row' }, head);
-  if (editLinkState.error) row.append(el('p', { className: 'clean-note danger', textContent: editLinkState.error }));
-  return row;
-}
-
-let cleanLinkState = { state: 'idle', timer: 0, error: '' };
-function readLinkRow(readToken, canManageClean, cleanToken) {
-  const usingClean = canManageClean && cleanModeChecked && Boolean(cleanToken);
-  const url = usingClean ? cleanLinkWith(cleanToken) : linkWith(readToken);
-  const hint = usingClean
-    ? 'Latest version only · no toolbar, version history, or comments.'
-    : 'All versions and comments, no edit.';
-  const row = shareRow('readLink', 'Read link', hint, url, { qualifier: usingClean ? 'Clean' : '' });
-  if (!canManageClean) return row;
-
-  const busy = cleanLinkState.state === 'busy';
-  const checkbox = el('input', { id: 'cleanModeCheckbox', type: 'checkbox', checked: usingClean, disabled: busy });
-  checkbox.addEventListener('change', async () => {
-    clearTimeout(cleanLinkState.timer);
-    if (!checkbox.checked) {
-      cleanModeChecked = false;
-      cleanLinkState = { state: 'idle', timer: 0, error: '' };
-      renderShare();
-      return;
-    }
-    if (shareAuthority().cleanToken) {
-      cleanModeChecked = true;
-      cleanLinkState = { state: 'idle', timer: 0, error: '' };
-      renderShare();
-      return;
-    }
-    cleanLinkState = { state: 'busy', timer: 0, error: '' };
-    renderShare();
-    const epoch = identityEpoch, owner = accountId, id = art.id;
-    try {
-      const res = await linkMutation('clean-link', 'POST', () => art.newCleanLink());
-      if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-      setKnownToken('cleanToken', res.cleanToken);
-      cleanModeChecked = true;
-      cleanLinkState = { state: 'idle', timer: 0, error: '' };
-    } catch (e) {
-      if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-      cleanModeChecked = false;
-      cleanLinkState = { state: 'idle', timer: 0, error: `Could not enable clean link: ${e.message}` };
-    }
-    renderShare();
-  });
-  const checkLabel = el('label', { className: 'clean-check', htmlFor: 'cleanModeCheckbox' },
-    checkbox,
-    document.createTextNode(busy ? 'Enabling clean link…' : 'Hide toolbar, history & comments'));
-  const checkRow = el('div', { className: 'clean-check-row' }, checkLabel);
-
-  if (usingClean) {
-    const label = { idle: cleanLinkState.error || 'New link', asking: 'Old link stops working. Replace?', busy: 'Working…' }[cleanLinkState.state];
-    const renew = el('button', { id: 'renewCleanLink', type: 'button', className: 'text-btn', textContent: label, disabled: busy });
-    renew.addEventListener('click', async () => {
-      clearTimeout(cleanLinkState.timer);
-      if (cleanLinkState.state === 'idle') {
-        cleanLinkState = { state: 'asking', error: '', timer: setTimeout(() => { cleanLinkState = { state: 'idle', timer: 0, error: '' }; renderShare(); }, 10000) };
-        renderShare();
-        return;
-      }
-      cleanLinkState = { state: 'busy', timer: 0, error: '' };
-      renderShare();
-      const epoch = identityEpoch, owner = accountId, id = art.id;
-      try {
-        const res = await linkMutation('clean-link', 'POST', () => art.newCleanLink());
-        if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-        setKnownToken('cleanToken', res.cleanToken);
-        cleanLinkState = { state: 'idle', timer: 0, error: '' };
-      } catch (e) {
-        if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-        cleanLinkState = { state: 'idle', timer: 0, error: `Could not replace: ${e.message}` };
-      }
-      renderShare();
-    });
-    const disable = el('button', { id: 'disableCleanLink', type: 'button', className: 'text-btn danger', textContent: 'Disable', disabled: busy });
-    disable.addEventListener('click', async () => {
-      if (!(await confirmDialog({
-        title: 'Disable clean read link?',
-        body: 'Existing clean read links will stop working immediately. Ordinary read links are unchanged.',
-        confirmLabel: 'Disable',
-        danger: true,
-      }))) return;
-      clearTimeout(cleanLinkState.timer);
-      cleanLinkState = { state: 'busy', timer: 0, error: '' };
-      renderShare();
-      const epoch = identityEpoch, owner = accountId, id = art.id;
-      try {
-        await linkMutation('clean-link', 'DELETE', () => art.revokeCleanLink());
-        if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-        setKnownToken('cleanToken', '');
-        cleanModeChecked = false;
-        cleanLinkState = { state: 'idle', timer: 0, error: '' };
-      } catch (e) {
-        if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || art?.id !== id)) return;
-        cleanLinkState = { state: 'idle', timer: 0, error: `Could not disable: ${e.message}` };
-      }
-      renderShare();
-    });
-    checkRow.append(el('div', { className: 'share-row-actions' }, renew, disable));
-  }
-
-  const box = el('div', { className: 'clean-option', 'data-active': String(usingClean) }, checkRow);
-  if (!usingClean && cleanLinkState.error) {
-    box.append(el('p', { className: 'clean-note danger', textContent: cleanLinkState.error }));
-  } else if (!usingClean && cleanToken) {
-    box.append(el('p', { className: 'clean-note', textContent: 'Clean link is still active for recipients who already have it. Check the box to copy or disable it.' }));
-  }
-  row.append(box);
-  return row;
-}
-
-function moreLinksDisclosure(rows, summaryLabel) {
-  if (!rows.length) return null;
-  const details = el('details', { className: 'more-links', open: moreLinksOpen },
-    el('summary', {}, chevronSvg(), document.createTextNode(summaryLabel)),
-    el('div', { className: 'more-links-body' }, ...rows));
-  details.addEventListener('toggle', () => { moreLinksOpen = details.open; });
-  return details;
-}
-
-let publications = [];
-let publicationCursor = '';
-let publicationBusy = false;
-let publicationLoading = false;
-
-async function publicationRequest(path, { method = 'GET', body } = {}) {
-  // Snapshots belong to a signed-in account. The cookie decides, exactly as it
-  // does for sharing; a capability token in the link grants nothing here. A
-  // write revalidates the account, so a stale page publishes nothing.
-  if (method !== 'GET' && !(await managementAuthorization())) {
-    throw new Error('Sign in to manage public snapshots.');
-  }
-  const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
-  const response = await fetch(path, {
-    method, headers, credentials: 'same-origin', cache: 'no-store',
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    throw new Error(typeof detail?.error === 'string' ? detail.error : `Publication request failed (HTTP ${response.status}).`);
-  }
-  return response.status === 204 ? null : response.json();
-}
-
-function publicationStatus(message, error = false) {
-  $('publicationStatus').textContent = message;
-  $('publicationStatus').className = error ? 'hint danger' : 'hint';
-}
-
-function renderPublications() {
-  $('publicationList').replaceChildren(...publications.map(publication => {
-    const label = `Version ${shortId(publication.checkin)}`;
-    const hint = `${publication.status} · ${new Date(publication.createdAt).toLocaleDateString()}`;
-    const live = publication.status === 'live' && typeof publication.url === 'string' && publication.url;
-    const row = live ? shareRow(`public-${publication.id}`, label, hint, publication.url)
-      : el('div', { className: 'share-row' }, el('strong', { textContent: label }), el('span', { className: 'hint', textContent: hint }));
-    const actions = el('div', { className: 'publication-actions' });
-    if (live) actions.append(el('a', { textContent: 'Open', href: publication.url, target: '_blank', rel: 'noopener noreferrer' }));
-    const remove = el('button', { type: 'button', className: 'danger', textContent: 'Unpublish', disabled: publicationBusy });
-    remove.addEventListener('click', async () => {
-      if (publicationBusy || !shareAuthority().canManage) return;
-      const ok = await confirmDialog({
-        title: 'Unpublish public snapshot',
-        body: `Unpublish snapshot ${shortId(publication.checkin)}? Its public link will stop working. The private artifact and history will not change. Copies already downloaded cannot be recalled.`,
-        confirmLabel: 'Unpublish',
-        danger: true,
-      });
-      if (!ok) return;
-      publicationBusy = true;
-      renderShare();
-      renderPublications();
-      publicationStatus('Unpublishing public snapshot…');
-      const epoch = identityEpoch, owner = accountId;
-      try {
-        await publicationRequest(`/api/publications/${encodeURIComponent(publication.id)}`, { method: 'DELETE' });
-        if (!stillCurrent(epoch, owner)) return;
-        publications = publications.filter(item => item.id !== publication.id);
-        publicationStatus('Public snapshot unpublished. The private artifact is unchanged.');
-      } catch (e) {
-        if (!stillCurrent(epoch, owner)) return;
-        publicationStatus(e.message, true);
-      }
-      finally { publicationBusy = false; renderShare(); renderPublications(); }
-    });
-    actions.append(remove);
-    row.append(actions);
-    return row;
-  }));
-  if (!publications.length) $('publicationList').append(el('p', { className: 'hint', textContent: publicationLoading ? 'Loading snapshots…' : 'No published snapshots.' }));
-  $('publicationMore').hidden = !publicationCursor;
-  $('publicationMore').disabled = publicationLoading || publicationBusy;
-  syncShareTabs();
-}
-
-async function loadPublications(append = false) {
-  if (!shareAuthority().canManage || publicationLoading) return;
-  publicationLoading = true;
-  const epoch = identityEpoch, owner = accountId;
-  renderPublications();
-  try {
-    const query = new URLSearchParams({ artifactId: art.id });
-    if (append && publicationCursor) query.set('cursor', publicationCursor);
-    const result = await publicationRequest(`/api/publications?${query}`);
-    // A late answer lists whoever owned the cookie when it was sent.
-    if (!stillCurrent(epoch, owner)) return;
-    publications = append ? [...publications, ...result.publications] : result.publications;
-    publicationCursor = result.nextCursor || '';
-  } catch (e) {
-    if (!stillCurrent(epoch, owner)) return;
-    publicationStatus(e.message, true);
-  }
-  finally { publicationLoading = false; renderPublications(); }
-}
-
-$('publicationMore').addEventListener('click', () => loadPublications(true));
-$('publishPublic').addEventListener('click', async () => {
-  if (publicationBusy || !shareAuthority().canManage) return;
-  const at = shown.checkin;
-  if (!(await confirmDialog({
-    title: `Publish version ${shortId(at)} publicly?`,
-    body: 'Every file in this version, including images, scripts, and supporting files, will be available to anyone without signing in. Other versions, comments, and private page data are not included.',
-    confirmLabel: 'Publish snapshot',
-    danger: false,
-  }))) return;
-  publicationBusy = true;
-  renderShare();
-  renderPublications();
-  publicationStatus('Preparing standalone snapshot…');
-  const epoch = identityEpoch, owner = accountId;
-  try {
-    const bundle = await art.bundle(at);
-    if (bundle.checkin !== at) throw new Error('The selected version could not be loaded exactly. Please reload and try again.');
-    const documents = await preparePublication(art, bundle);
-    if (!stillCurrent(epoch, owner)) return;
-    publicationStatus('Publishing public snapshot…');
-    const publication = await publicationRequest(`${art.base}/publications`, { method: 'POST', body: { at, documents } });
-    if (!stillCurrent(epoch, owner)) return;
-    publications = [publication, ...publications.filter(item => item.id !== publication.id)];
-    publicationStatus(publication.status === 'live' && publication.url
-      ? 'Published. Copy or open the public link below.' : `Snapshot status: ${publication.status}. Reopen Share to refresh.`);
-  } catch (e) {
-    if (!stillCurrent(epoch, owner)) return;
-    publicationStatus(e.message, true);
-  }
-  finally { publicationBusy = false; renderShare(); renderPublications(); }
-});
-
-function renderShare() {
-  const auth = shareAuthority();
-  guestUI.render();
-  const shareNote = $('shareAuthorityNote');
-  if (shareNote) {
-    let text = '';
-    if (auth.canManage) text = `Your access: ${auth.authorityLabel || 'Owner'} (can edit and manage).`;
-    else if (auth.editAuthority === 'named-editor') text = 'Your access: Named editor (can edit; sharing and management belong to the owner).';
-    else if (auth.editAuthority === 'edit-link') text = 'Your access: Edit link (can edit content and manage links).';
-    else if (info?.authority === 'named-reader') text = 'Your access: Named viewer (view only).';
-    shareNote.textContent = text;
-    shareNote.hidden = !text;
-  }
-  $('publishPublic').disabled = publicationBusy;
-  $('publishPublic').textContent = publicationBusy ? 'Working…' : `Publish version ${shortId(shown.checkin)}`;
-  if (auth.canManage) {
-    $('libraryLinkSlot').replaceChildren(shareRow('libraryLink', 'Sign-in link',
-      'Only the owner, instance owner, and people with named access can open this link after signing in.',
-      location.origin + location.pathname));
-    renderPeople();
-    renderPublications();
-  } else {
-    $('libraryLinkSlot').replaceChildren();
-    syncShareTabs();
-  }
-
-  const primary = [];
-  if (!link.token && !auth.canManage) {
-    primary.push(shareRow('libraryLink', 'Sign-in link',
-      'Only the owner, instance owner, and people with named access can open this link after signing in.',
-      location.origin + location.pathname));
-  }
-  if (auth.readToken) {
-    primary.push(readLinkRow(auth.readToken, auth.canWrite, auth.cleanToken));
-  }
-
-  const more = [];
-  if (auth.canWrite && auth.commentToken) more.push(commentLinkRow(auth.commentToken));
-  if (auth.editToken) {
-    more.push(editLinkRow(auth.editToken));
-    const clone = `fossil clone ${location.origin.replace('://', `://editor:${auth.editToken}@`)}/r/${art.id}`;
-    more.push(shareRow('cloneCmd', 'Clone with Fossil', 'The whole history, to edit locally and push back.', clone, { secret: true }));
-  } else {
-    if (auth.canEditLink) more.push(generateEditLinkRow());
-    if (link.token && info.role === 'read') {
-      const clone = `fossil clone ${location.origin.replace('://', `://viewer:${link.token}@`)}/r/${art.id}`;
-      more.push(shareRow('cloneCmd', 'Clone with Fossil', 'The whole history, read-only.', clone));
-    }
-  }
-
-  const moreNames = [];
-  if (auth.canWrite && auth.commentToken) moreNames.push('Comment');
-  if (auth.canEditLink) moreNames.push('Edit');
-  if (auth.editToken || auth.canEditLink || (link.token && info.role === 'read')) moreNames.push('Fossil');
-  const summaryLabel = moreNames.length ? `More links (${moreNames.join(', ')})` : 'More links';
-
-  $('shareRows').replaceChildren(...[
-    ...primary,
-    moreLinksDisclosure(more, summaryLabel),
-  ].filter(Boolean));
-  $('shareFoot').textContent = (auth.readToken || link.token)
-    ? (info.expiresAt ? `Expires ${new Date(info.expiresAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : 'Does not expire')
-    : 'This link does not grant access on its own.';
-}
+const { renderShare, syncShareTabs, loadPeople, loadPublications } = shareUI;
 
 // ─── Popovers: one open at a time; Escape or a click elsewhere closes it ────
 const popovers = [['titleBtn', 'titleMenu'], ['exportBtn', 'exportMenu'], ['shareBtn', 'shareMenu'], ['moreBtn', 'moreMenu']];
@@ -3467,123 +2636,23 @@ document.addEventListener('keydown', e => {
   }
 });
 
-// ─── The library sidebar: an optional, honest map of the reader's library ──
-//
-// Signed-in accounts get their real recent artifacts from the existing
-// authorized endpoint, cached briefly. Anonymous capability readers get no
-// inventory: only the existing library routes, which ask them to sign in.
+// ─── The library sidebar & leave guards ────────────────────────────────────
 
-const RECENT_LIMIT = 8;
-const LIBRARY_CACHE_MS = 30_000;
-let libraryCache = { at: 0, items: null, error: '', accountId: null };
-let navOpen = false;
-let sidebarUnavailable = false;
-
-function setNav(open, restore = false) {
-  navOpen = open && !sidebarUnavailable;
-  $('librarySidebar').hidden = sidebarUnavailable ? true : !navOpen;
-  $('navScrim').hidden = !navOpen;
-  $('navBtn').setAttribute('aria-expanded', String(navOpen));
-  if (!navOpen && restore) $('navBtn').focus({ preventScroll: true });
-}
-
-function renderRecent() {
-  const { items, error } = libraryCache;
-  const list = $('recentList');
-  if (error) {
-    $('recentStatus').textContent = `Recent artifacts could not load: ${error}`;
-    list.replaceChildren();
-    return;
-  }
-  if (!items) { $('recentStatus').textContent = 'Loading recent artifacts…'; return; }
-  $('recentStatus').textContent = items.length ? '' : 'No artifacts yet.';
-  list.replaceChildren(...items.map(item => {
-    const link = el('a', { className: 'recent-item', href: item.viewerUrl },
-      el('strong', { textContent: item.title || 'Untitled' }),
-      el('small', { textContent: [item.ownerName, item.updatedAt ? ago(item.updatedAt) : ''].filter(Boolean).join(' · ') }));
-    if (item.id === art?.id) link.setAttribute('aria-current', 'page');
-    link.addEventListener('click', e => outgoingGuard(e));
-    return link;
-  }));
-}
-
-async function loadLibrary(force = false) {
-  if (sidebarUnavailable) return renderRecent();
-  // The cache belongs to one account; another identity never reads it.
-  if (libraryCache.accountId !== accountId) libraryCache = { at: 0, items: null, error: '', accountId };
-  if (!force && libraryCache.items && Date.now() - libraryCache.at < LIBRARY_CACHE_MS) return renderRecent();
-  if (!force && !navOpen) { renderRecent(); return; }
-  const epoch = identityEpoch, owner = accountId;
-  try {
-    const response = await fetch('/api/library?sort=recent&limit=' + RECENT_LIMIT, { credentials: 'same-origin', cache: 'no-store' });
-    // A late answer belongs to whoever the cookie was when it was sent. If the
-    // identity moved, this is another account's inventory (or a stale 401);
-    // writing either would be wrong.
-    if (!stillCurrent(epoch, owner)) return;
-    if (response.status === 401) {
-      // Signed out: there is no inventory to show, only the routes that ask for sign-in.
-      const previous = accountId;
-      accountId = '';
-      forgetAccount(previous);
-      libraryCache = { at: Date.now(), items: [], error: '', accountId: '' };
-      return;
-    }
-    if (!response.ok) throw new Error(`Library request failed (HTTP ${response.status}).`);
-    const data = await response.json();
-    if (!stillCurrent(epoch, owner)) return;
-    libraryCache = { at: Date.now(), items: (data.artifacts ?? []).slice(0, RECENT_LIMIT), error: '', accountId: owner };
-  } catch (err) {
-    if (!stillCurrent(epoch, owner)) return;
-    libraryCache = { ...libraryCache, at: Date.now(), error: err.message };
-  }
-  renderRecent();
-}
-
-async function startSidebar() {
-  try {
-    const id = await confirmAccount({ fresh: true });
-    if (!id) {
-      // Anonymous capability readers: no inventory, only the library routes that
-      // ask them to sign in. No toggle appears for a sidebar they cannot have.
-      sidebarUnavailable = true;
-      setNav(false);
-      return;
-    }
-    showAccountChrome();
-    await Promise.all([loadLibrary(), loadAccountInfo()]);
-  } catch {
-    // Offline or no accounts on this instance: the artifact itself still works.
-    sidebarUnavailable = true;
-    setNav(false);
-  }
-}
-
-/** A confirmed account gets the library toggle and, wide, the docked sidebar. */
-function showAccountChrome() {
-  sidebarUnavailable = false;
-  $('navBtn').hidden = false;
-  paintSignin();
-  if (matchMedia('(min-width: 1051px)').matches) setNav(true);
-}
-
-$('navBtn').addEventListener('click', e => {
-  e.stopPropagation();
-  setNav(!navOpen);
-  if (navOpen) loadLibrary();
+const sidebarUI = createSidebarController({
+  getArt: () => art,
+  getEpoch: () => identityEpoch,
+  getAccountId: () => accountId,
+  setAccountId: next => { accountId = next; },
+  stillCurrent,
+  confirmAccount,
+  forgetAccount,
+  loadAccountInfo,
+  paintSignin,
+  outgoingGuard,
+  placeInspector,
 });
-$('navScrim').addEventListener('click', () => setNav(false, true));
-$('librarySidebar').addEventListener('click', e => e.stopPropagation());
-// Find is an existing route; leaving the page is navigation, so drafts and open
-// management forms are never silently thrown away.
-for (const link of [$('navAll'), $('navFind'), $('navStarred'), $('navShared')]) {
-  link.addEventListener('click', e => outgoingGuard(e));
-}
-addEventListener('resize', () => {
-  if (sidebarUnavailable) return;
-  if (matchMedia('(min-width: 1051px)').matches && !navOpen) setNav(true);
-  if (matchMedia('(max-width: 1050px)').matches && navOpen) setNav(false);
-  placeInspector();
-});
+const { startSidebar } = sidebarUI;
+
 inspectorQuery.addEventListener('change', placeInspector);
 
 /** A page that would lose a draft or an unsaved management form asks first. */
@@ -3592,10 +2661,7 @@ function hasUnsavedWork() {
   if ($('commentText').value.trim()) return true;
   if ($('bubbleText').value.trim()) return true;
   for (const value of drafts.values()) if (value && value.trim()) return true;
-  if (peopleLoaded || !$('peopleForm').hidden) {
-    if ($('peoplePick').value) return true;
-    if ([...document.querySelectorAll('#peopleList select')].some(s => s.dataset.dirty === 'true')) return true;
-  }
+  if (shareUI.hasUnsavedPeople()) return true;
   return false;
 }
 function confirmLeave(event) {
@@ -3630,121 +2696,30 @@ function outgoingGuard(event) {
 }
 $('backLibrary').addEventListener('click', e => confirmLeave(e));
 
-// ─── Restore, delete, upload, download ─────────────────────────────────────
+// ─── Export (rendered copy, print, ZIP) & iframe navigation messages ───────
 
-$('restoreBtn').addEventListener('click', async () => {
-  const ok = await confirmDialog({
-    title: `Restore version ${shortId(shown.checkin)}`,
-    body: `Publish a new latest version using the files from ${shortId(shown.checkin)}? Previous versions stay in history. Files added in newer versions are kept alongside the restored files.`,
-    confirmLabel: 'Restore this version',
-  });
-  if (!ok) return;
-  const btn = $('restoreBtn');
-  btn.disabled = true;
-  btn.setAttribute('aria-busy', 'true');
-  try {
-    // Re-commits this version's files on top of the tip; files added since stay.
-    await art.publish(info.tip, shown.files, `Restore ${shortId(shown.checkin)}`);
-    location.hash = fragment({ token: link.token });
-  } catch (e) {
-    btn.disabled = false;
-    $('oldText').textContent = e instanceof ConflictError
-      ? 'Someone published while you were looking. Open the latest version and try again.'
-      : `Could not restore: ${e.message}`;
-  } finally {
-    btn.removeAttribute('aria-busy');
-  }
+const exportUI = createExportController({
+  nonce: NONCE,
+  getArt: () => art,
+  getInfo: () => info,
+  getAccountInfo: () => accountInfo,
+  getShown: () => shown,
+  getLink: () => link,
+  getSessionEditToken: () => sessionEditToken,
+  getReaderEpoch: () => readerEpoch,
+  getRenders: () => renders,
+  getFrameReady: () => frameReady,
+  getSessionSeq: () => sessionSeq,
+  sessionRequest,
+  acceptSessionAccount,
+  closePopovers,
 });
+const { cancelRenderedCopies } = exportUI;
 
-$('deleteBtn').addEventListener('click', async () => {
-  closePopovers();
-  const ok = await confirmDialog({
-    title: 'Delete artifact',
-    body: `Move “${info.title}” to the recycle bin? Its links stop working now. The owner can restore it, with its history, from the library’s recycle bin for 30 days; after that it is deleted for good. Published public snapshots remain available until explicitly unpublished.`,
-    confirmLabel: 'Move to recycle bin',
-    danger: true,
-    typed: 'DELETE',
-  });
-  if (!ok) return;
-  const button = $('deleteBtn');
-  button.disabled = true;
-  button.setAttribute('aria-busy', 'true');
-  try {
-    await art.remove();
-    location.replace('/');
-  } catch (e) {
-    button.disabled = false;
-    notice(`Could not delete: ${e.message}`);
-  } finally {
-    button.removeAttribute('aria-busy');
-  }
-});
-
-// Editors add or replace files: a new version on top of the latest, keeping
-// the files they didn't choose. A folder's files keep their paths inside it.
-for (const [btn, input] of [['uploadFilesBtn', 'uploadFiles'], ['uploadFolderBtn', 'uploadFolder']]) {
-  $(btn).addEventListener('click', () => { closePopovers(); $(input).value = ''; $(input).click(); });
-  $(input).addEventListener('change', async () => {
-    const chosen = await readFileList($(input).files);
-    const paths = Object.keys(chosen);
-    if (!paths.length) return;
-    const what = paths.length === 1 ? paths[0] : `${paths.length} files`;
-    notice(`Uploading ${what}…`);
-    try {
-      await art.publish(info.tip, chosen, `Upload ${what}`);
-      if (link.at) location.hash = fragment({ token: link.token });
-      else await reload(true);
-      notice(`Uploaded ${what}.`);
-    } catch (e) {
-      notice(e instanceof ConflictError
-        ? 'Someone published while you were looking. Open the latest version and upload again.'
-        : `Could not upload: ${e.message}`);
-    }
-  });
-}
-
-// A rendered copy carries page content, never viewer chrome, identity or an
-// access grant. The response belongs to one frame, version and confirmed account.
-const renderedCopies = new Map();
-let renderedCopyBusy = false;
-function cancelRenderedCopies() {
-  for (const pending of renderedCopies.values()) { clearTimeout(pending.timer); pending.reject(new Error('The document or account changed. Try again.')); }
-  renderedCopies.clear();
-  for (const id of ['renderedCopyDialog', 'renderedCopyReady']) document.getElementById(id)?.close();
-  document.getElementById('printFrame')?.remove();
-}
-function copyScope() {
-  return { epoch: readerEpoch, artifact: art?.id, version: shown?.checkin, render: renders, page: $('frame').contentWindow };
-}
-function copyCurrent(scope) {
-  const current = scope.epoch === readerEpoch && scope.artifact === art?.id && scope.version === shown?.checkin
-    && scope.render === renders && scope.page === $('frame').contentWindow && frameReady;
-  return current;
-}
-function captureRenderedCopy(scope) {
-  return new Promise((resolve, reject) => {
-    const request = crypto.randomUUID();
-    const timer = setTimeout(() => { renderedCopies.delete(request); reject(new Error('The page did not respond. Refresh it and try again.')); }, 15000);
-    renderedCopies.set(request, { scope, resolve, reject, timer });
-    scope.page.postMessage({ __artifactRenderedCopy: 1, render: scope.render, request }, '*');
-  });
-}
 addEventListener('message', event => {
+  if (exportUI.handleMessage(event)) return;
   const d = event.data;
-  if (d?.__artifactRenderedCopy === 1) {
-    const pending = renderedCopies.get(d.request);
-    if (!pending || event.source !== pending.scope.page || d.render !== pending.scope.render) return;
-    clearTimeout(pending.timer); renderedCopies.delete(d.request);
-    if (!copyCurrent(pending.scope)) { pending.reject(new Error('The document or account changed. Try again.')); return; }
-    if (typeof d.error === 'string') { pending.reject(new Error('The page could not prepare a rendered copy.')); return; }
-    if (typeof d.html !== 'string' || enc.encode(d.html).byteLength > COPY_MAX_BYTES) { pending.reject(new Error('The rendered document is too large. Download its files instead.')); return; }
-    pending.resolve(d.html);
-  } else if (d?.__artifactCopyShortcut === 1 && event.source === $('frame').contentWindow && d.render === renders
-    && ['save', 'print'].includes(d.action) && navigator.userActivation.isActive) {
-    // Same-frame scripts can forge a message during an unrelated click. A
-    // parent-owned confirmation, not activation alone, authorizes the action.
-    confirmRenderedCopy(d.action);
-  } else if (d?.__artifactNavigate === 1 && event.source === $('frame').contentWindow && d.render === renders
+  if (d?.__artifactNavigate === 1 && event.source === $('frame').contentWindow && d.render === renders
     && navigator.userActivation.isActive && !placing) {
     const target = artifactNavigationTarget(d.href, location.origin);
     if (!target) return;
@@ -3763,118 +2738,6 @@ addEventListener('message', event => {
     render().catch(e => notice(e.message));
   }
 });
-function confirmRenderedCopy(action) {
-  if (document.getElementById('renderedCopyDialog') || document.getElementById('renderedCopyReady') || !shown || !frameReady) return;
-  const scope = copyScope();
-  const dialog = el('dialog', { id: 'renderedCopyDialog', className: 'rendered-copy-dialog' });
-  const heading = el('h2', { id: 'renderedCopyHeading', textContent: action === 'save' ? 'Save rendered HTML?' : 'Print this artifact?' });
-  dialog.setAttribute('aria-labelledby', heading.id);
-  const description = el('p', { textContent: 'A read-only copy of the rendered document will be prepared. It has no live artifact API or viewer access grant.' });
-  const cancel = el('button', { id: 'renderedCopyCancel', type: 'button', textContent: 'Cancel' });
-  const proceed = el('button', { id: 'renderedCopyConfirm', type: 'button', className: 'accent', textContent: action === 'save' ? 'Save HTML' : 'Print' });
-  cancel.addEventListener('click', () => dialog.close());
-  proceed.addEventListener('click', () => {
-    dialog.close();
-    if (copyCurrent(scope)) exportRenderedCopy(action);
-    else notice('The document or account changed. Review it and try again.');
-  });
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
-  dialog.append(heading, description, el('div', { className: 'rendered-copy-actions' }, cancel, proceed));
-  document.body.append(dialog); dialog.showModal(); cancel.focus();
-}
-async function verifyCopyAccess(scope) {
-  if (!link?.token) {
-    const { id, seq } = await sessionRequest({ fresh: true });
-    if (seq !== sessionSeq || id === null) throw new Error('Could not confirm account access. No copy was exported.');
-    acceptSessionAccount(id);
-    if (!id || !copyCurrent(scope)) throw new Error('Your account changed. Review access and try again.');
-  }
-  await art.info();
-  if (!copyCurrent(scope)) throw new Error('The document or account changed. Try again.');
-}
-function offerRenderedDownload(url, filename, scope, warnings) {
-  const dialog = el('dialog', { id: 'renderedCopyReady', className: 'rendered-copy-dialog' });
-  const title = el('h2', { id: 'renderedCopyReadyTitle', textContent: 'Your rendered copy is ready' });
-  dialog.setAttribute('aria-labelledby', title.id);
-  const description = el('p', { textContent: warnings.length ? warnings[0] : 'Save this portable, read-only HTML file. It contains no live artifact API or viewer access grant.' });
-  const cancel = el('button', { type: 'button', textContent: 'Cancel' });
-  const download = el('a', { id: 'renderedCopyDownload', className: 'button accent', href: url, download: filename, textContent: 'Save HTML' });
-  let delivered = false;
-  cancel.addEventListener('click', () => dialog.close());
-  download.addEventListener('click', event => {
-    if (!copyCurrent(scope)) {
-      event.preventDefault(); dialog.close(); notice('The document or account changed. Prepare the copy again.'); return;
-    }
-    // Let the browser handle a real user click. A second synthetic automatic
-    // download can otherwise be blocked even after the copy was prepared.
-    delivered = true; notice('Rendered HTML download requested.');
-    setTimeout(() => dialog.close(), 0);
-  });
-  const deadline = setTimeout(() => { if (dialog.open) dialog.close(); }, 120000);
-  dialog.addEventListener('close', () => { clearTimeout(deadline); if (!delivered) URL.revokeObjectURL(url); dialog.remove(); }, { once: true });
-  dialog.append(title, description, el('div', { className: 'rendered-copy-actions' }, cancel, download));
-  document.body.append(dialog); dialog.showModal(); download.focus();
-}
-async function exportRenderedCopy(action) {
-  if (renderedCopyBusy || document.getElementById('renderedCopyReady') || !shown || !frameReady) return;
-  const scope = copyScope();
-  renderedCopyBusy = true; closePopovers();
-  notice(action === 'print' ? 'Preparing the whole document for printing…' : 'Preparing a portable rendered copy…');
-  try {
-    await verifyCopyAccess(scope);
-    const source = await captureRenderedCopy(scope);
-    if (!copyCurrent(scope)) throw new Error('The document changed. Try again.');
-    const copy = await prepareRenderedCopy(source, { origin: location.origin, blobs: shown.blobs, nonce: NONCE, omit: [link?.token, info?.readToken, info?.commentToken, info?.cleanToken, accountInfo?.readToken, accountInfo?.commentToken, accountInfo?.cleanToken, sessionEditToken] });
-    await verifyCopyAccess(scope);
-    const url = URL.createObjectURL(new Blob([copy.html], { type: 'text/html;charset=utf-8' }));
-    if (action === 'save') {
-      setTimeout(() => URL.revokeObjectURL(url), 120000);
-      const name = (copy.title || info.title || 'artifact').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'artifact';
-      offerRenderedDownload(url, `${name.slice(0, 100)}-${shortId(scope.version)}.html`, scope, copy.warnings);
-      notice('Rendered copy ready. Choose Save HTML to save the file.');
-    } else {
-      notice(copy.warnings.length ? 'Print copy ready with a media warning. ZIP retains the original files.' : 'Print copy ready. The whole rendered document is included.');
-      await printRenderedCopy(url, { isCurrent: () => copyCurrent(scope) });
-    }
-  } catch (error) {
-    if (copyCurrent(scope)) notice(`Could not export: ${error.message}`);
-  } finally { renderedCopyBusy = false; }
-}
-$('saveHtmlBtn').addEventListener('click', () => exportRenderedCopy('save'));
-$('printCopyBtn').addEventListener('click', () => exportRenderedCopy('print'));
-addEventListener('keydown', event => {
-  if (!event.isTrusted || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-  const action = event.key.toLowerCase() === 's' ? 'save' : event.key.toLowerCase() === 'p' ? 'print' : '';
-  if (!action || !shown || !frameReady) return;
-  event.preventDefault(); if (!event.repeat) exportRenderedCopy(action);
-}, true);
-
-// Every file of the version shown, with the real bytes of images and other blobs.
-for (const id of ['downloadBtn', 'downloadFilesBtn']) $(id).addEventListener('click', async () => {
-  closePopovers();
-  notice('Preparing the download…');
-  try {
-    const files = {};
-    for (const [path, bytes] of Object.entries(shown.files)) files[path] = shown.blobs?.[path] ? await art.blob(shown.blobs[path]) : bytes;
-    const name = (info.title || 'artifact').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'artifact';
-    const a = el('a', { href: URL.createObjectURL(zip(files)), download: `${name}-${shortId(shown.checkin)}.zip` });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-    notice(`Downloaded ${a.download}.`);
-  } catch (e) {
-    notice(`Could not download: ${e.message}`);
-  }
-});
-
-/** A short message in the toast, without its "Show it" button. One still in progress (…) stays. */
-let noticeTimer;
-function notice(text) {
-  clearTimeout(noticeTimer);
-  $('toastText').textContent = text;
-  $('toastShow').hidden = true;
-  $('toast').hidden = false;
-  if (!text.endsWith('…')) noticeTimer = setTimeout(() => { $('toast').hidden = true; }, 6000);
-}
 
 // ─── The page's window.artifact API ────────────────────────────────────────
 
@@ -3993,8 +2856,7 @@ const guestUI = guestPanel({
   hasDraft: () => Boolean($('commentText').value.trim() || $('bubbleText').value.trim()
     || [...document.querySelectorAll('#threadPanel .reply textarea, #threadPanel .message-editor textarea')].some(a => a.value?.trim())),
   onGuestsChanged(count) {
-    guestCount = count;
-    syncShareTabs();
+    shareUI.setGuestCount(count);
   },
   // A draft belongs to one identity. The first naming of this reader adopts
   // what the tab wrote a moment ago (same person, now named); a change from

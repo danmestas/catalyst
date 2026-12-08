@@ -208,7 +208,10 @@ test('a thread opened from a pin is an anchored card, not the docked inspector',
 });
 
 test('dynamic viewer controls get their accessible names as attributes', () => {
-  const source = readFileSync(new URL('../../public/viewer.js', import.meta.url), 'utf8');
+  const source = [
+    readFileSync(new URL('../../public/viewer/dom.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../public/viewer/share.js', import.meta.url), 'utf8'),
+  ].join('\n');
   // People rows are built at runtime; a hyphenated prop assigned as a JS field
   // leaves the permission select with no accessible name. The one helper must
   // route those names through setAttribute.
@@ -255,7 +258,11 @@ test('selection commenting preserves active selection, posting disarms placement
 
 test('viewer separates Export from Share, standardizes dialog confirmations, and library keeps pager/sort/sharing ergonomic', () => {
   const viewerHtml = readFileSync(new URL('../../public/viewer.html', import.meta.url), 'utf8');
-  const viewerJs = readFileSync(new URL('../../public/viewer.js', import.meta.url), 'utf8');
+  const viewerJs = [
+    readFileSync(new URL('../../public/viewer.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../public/viewer/manage.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../public/viewer/share.js', import.meta.url), 'utf8'),
+  ].join('\n');
   const viewerCss = readFileSync(new URL('../../public/viewer.css', import.meta.url), 'utf8');
   const libraryJs = [
     readFileSync(new URL('../../public/library.js', import.meta.url), 'utf8'),
