@@ -342,11 +342,18 @@ export async function viewerWorkspaceQA({ base, output, api, account, artifact, 
     await run('open', `${base}/v/${artifact.id}`);
     await run('wait', '--fn', `document.getElementById('role').textContent === 'Can edit'`);
     assert.equal(await json(`document.getElementById('role').textContent`), 'Can edit', 'a named editor acts by account, not link');
+    assert.equal(await json(`document.getElementById('titleHint').textContent`), 'Named editor', 'title bar identifies named editor authority');
     await run('click', '#titleBtn');
     await wait('#titleMenu:not([hidden])');
     await run('wait', '--fn', `document.getElementById('renameBtn').hidden`);
     assert.equal(await json(`document.getElementById('renameBtn').hidden`), true, 'a named editor does not manage');
+    assert.ok(await json(`document.getElementById('authorityNote').textContent.includes('named editor')`), 'title menu explains named editor authority');
     assert.equal(await json(`document.getElementById('peopleSection')?.hidden ?? true`), true, 'and sees no people section');
+    await run('press', 'Escape');
+    await run('click', '#shareBtn');
+    await wait('#shareMenu:not([hidden])');
+    assert.ok(await json(`document.getElementById('shareAuthorityNote').textContent.includes('Named editor')`), 'share popover identifies named editor authority');
+    await run('press', 'Escape');
 
     stage = 'stale-answer';
     // ── A late answer for the previous account is never shown as this one ──

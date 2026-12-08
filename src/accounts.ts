@@ -190,7 +190,11 @@ export async function accountRoutes(req: Request, env: Env): Promise<Response | 
   const url = new URL(req.url), path = url.pathname, method = req.method;
   if (!/^\/api\/(session$|auth\/|library$|search$|admin\/|people(?:\/|$)|invitations$|credentials(?:\/|$)|bin(?:\/[^/]+(?:\/restore)?)?$|artifacts\/[^/]+\/(sharing|manage|star|expiration-state)$)/.test(path)) return null;
   const r = registry(env); const actor = await identity(req,env);
-  if (path==='/api/session' && method==='GET') return json({ user:actor.user ? publicUser(actor.user) : null });
+  if (path==='/api/session' && method==='GET') return json({
+    user:actor.user ? publicUser(actor.user) : null,
+    ...(actor.legacy ? { legacy:true } : {}),
+    ...(actor.user?.credential_access ? { credentialAccess:actor.user.credential_access } : {}),
+  });
   if (path==='/api/session' && method==='PATCH') {
     if (!actor.user) return error('Sign in required',401);
     const b = await smallBody(req); const name = typeof b?.name==='string' ? b.name.trim() : '';
