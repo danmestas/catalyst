@@ -6,13 +6,15 @@
 import { $, ago, el } from './dom.js';
 
 const RECENT_LIMIT = 8;
+const COLLECTION_LIMIT = 20;
 const LIBRARY_CACHE_MS = 30_000;
 
 export function createSidebarController({
-  getArt, getEpoch, getAccountId, setAccountId, stillCurrent, confirmAccount,
+  getArt, getInfo, getEpoch, getAccountId, setAccountId, stillCurrent, confirmAccount,
   forgetAccount, loadAccountInfo, paintSignin, outgoingGuard, placeInspector,
 }) {
   let libraryCache = { at: 0, items: null, error: '', accountId: null };
+  let collectionCache = { at: 0, collection: '', items: null, error: '', accountId: null };
   let navOpen = false;
   let sidebarUnavailable = false;
 
@@ -43,6 +45,80 @@ export function createSidebarController({
       link.addEventListener('click', e => outgoingGuard(e));
       return link;
     }));
+  }
+
+  function renderCollection() {
+    const block = $('collectionBlock');
+    if (!block) return;
+    const collection = getInfo()?.collection || '';
+    if (sidebarUnavailable || !collection) {
+      block.hidden = true;
+      $('collectionList').replaceChildren();
+      $('collectionStatus').textContent = '';
+      return;
+    }
+    block.hidden = false;
+    $('collectionHeading').textContent = `In ${collection}`;
+    $('collectionHeading').title = `In ${collection}`;
+    const list = $('collectionList');
+    if (collectionCache.collection !== collection || collectionCache.accountId !== getAccountId()) {
+      $('collectionStatus').textContent = 'Loading collection…';
+      list.replaceChildren();
+      return;
+    }
+    const { items, error } = collectionCache;
+    if (error) {
+      $('collectionStatus').textContent = `Collection could not load: ${error}`;
+      list.replaceChildren();
+      return;
+    }
+    if (!items) {
+      $('collectionStatus').textContent = 'Loading collection…';
+      return;
+    }
+    $('collectionStatus').textContent = items.length <= 1 ? 'No other artifacts in this collection yet.' : '';
+    const art = getArt();
+    list.replaceChildren(...items.map(item => {
+      const link = el('a', { className: 'recent-item', href: item.viewerUrl },
+        el('strong', { textContent: item.title || 'Untitled' }),
+        el('small', { textContent: [item.ownerName, item.updatedAt ? ago(item.updatedAt) : ''].filter(Boolean).join(' · ') }));
+      if (item.id === art?.id) link.setAttribute('aria-current', 'page');
+      link.addEventListener('click', e => outgoingGuard(e));
+      return link;
+    }));
+  }
+
+  async function loadCollection(force = false) {
+    const collection = getInfo()?.collection || '';
+    if (sidebarUnavailable || !collection) return renderCollection();
+    const accountId = getAccountId();
+    if (!accountId) return renderCollection();
+    if (collectionCache.accountId !== accountId || collectionCache.collection !== collection) {
+      collectionCache = { at: 0, collection, items: null, error: '', accountId };
+    }
+    if (!force && collectionCache.items && Date.now() - collectionCache.at < LIBRARY_CACHE_MS) return renderCollection();
+    if (!force && !navOpen) { renderCollection(); return; }
+    const epoch = getEpoch(), owner = accountId;
+    try {
+      const params = new URLSearchParams({ collection, sort: 'recent', limit: String(COLLECTION_LIMIT) });
+      const response = await fetch(`/api/library?${params}`, { credentials: 'same-origin', cache: 'no-store' });
+      if (!stillCurrent(epoch, owner) || (getInfo()?.collection || '') !== collection) return;
+      if (response.status === 401) {
+        const previous = getAccountId();
+        setAccountId('');
+        forgetAccount(previous);
+        collectionCache = { at: Date.now(), collection: '', items: [], error: '', accountId: '' };
+        return;
+      }
+      if (!response.ok) throw new Error(`Collection request failed (HTTP ${response.status}).`);
+      const data = await response.json();
+      if (!stillCurrent(epoch, owner) || (getInfo()?.collection || '') !== collection) return;
+      collectionCache = { at: Date.now(), collection, items: (data.artifacts ?? []).slice(0, COLLECTION_LIMIT), error: '', accountId: owner };
+    } catch (err) {
+      if (!stillCurrent(epoch, owner)) return;
+      collectionCache = { ...collectionCache, at: Date.now(), error: err.message };
+    }
+    renderCollection();
   }
 
   async function loadLibrary(force = false) {
@@ -97,7 +173,7 @@ export function createSidebarController({
         return;
       }
       showAccountChrome();
-      await Promise.all([loadLibrary(), loadAccountInfo()]);
+      await Promise.all([loadLibrary(), loadCollection(), loadAccountInfo()]);
     } catch {
       // Offline or no accounts on this instance: the artifact itself still works.
       sidebarUnavailable = true;
@@ -106,23 +182,29 @@ export function createSidebarController({
   }
 
   function onRevalidate() {
-    if (sidebarUnavailable) { showAccountChrome(); loadLibrary(); }
-    else if (navOpen) loadLibrary();
+    if (sidebarUnavailable) { showAccountChrome(); loadLibrary(); loadCollection(); }
+    else if (navOpen) { loadLibrary(); loadCollection(); }
   }
 
   function resetAccount() {
     libraryCache = { at: 0, items: null, error: '', accountId: null };
+    collectionCache = { at: 0, collection: '', items: null, error: '', accountId: null };
     sidebarUnavailable = true;
     setNav(false);
     $('navBtn').hidden = true;
     $('recentList').replaceChildren();
     $('recentStatus').textContent = '';
+    if ($('collectionBlock')) {
+      $('collectionBlock').hidden = true;
+      $('collectionList').replaceChildren();
+      $('collectionStatus').textContent = '';
+    }
   }
 
   $('navBtn').addEventListener('click', e => {
     e.stopPropagation();
     setNav(!navOpen);
-    if (navOpen) loadLibrary();
+    if (navOpen) { loadLibrary(); loadCollection(); }
   });
   $('navScrim').addEventListener('click', () => setNav(false, true));
   $('librarySidebar').addEventListener('click', e => e.stopPropagation());
@@ -136,5 +218,5 @@ export function createSidebarController({
     placeInspector();
   });
 
-  return { setNav, renderRecent, loadLibrary, startSidebar, showAccountChrome, onRevalidate, resetAccount };
+  return { setNav, renderRecent, loadLibrary, loadCollection, startSidebar, showAccountChrome, onRevalidate, resetAccount };
 }

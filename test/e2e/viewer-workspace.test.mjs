@@ -455,6 +455,55 @@ test('a creator who is a member manages only what their own cookie authorizes', 
   });
 });
 
+test('viewer sidebar lists authorized collection siblings and never leaks private ones', async () => {
+  const viewerHtml = readFileSync(new URL('../../public/viewer.html', import.meta.url), 'utf8');
+  const sidebarJs = readFileSync(new URL('../../public/viewer/sidebar.js', import.meta.url), 'utf8');
+  assert.match(viewerHtml, /id="collectionBlock"/);
+  assert.match(viewerHtml, /id="collectionList"/);
+  assert.match(sidebarJs, /loadCollection/);
+
+  await withWorker({}, async ({ send, signIn, account }) => {
+    const owner = await signIn('owner@example.com');
+    const reader = await account(owner.cookie, 'col-reader@example.com');
+    const mk = (title, collection) => send('/api/artifacts', {
+      method: 'POST', cookie: owner.cookie,
+      body: { title, collection, ttlSeconds: null, files: { 'index.html': Buffer.from(`<h1>${title}</h1>`).toString('base64') } },
+    });
+    const a = await mk('Spec A', 'Launch Docs');
+    const b = await mk('Spec B', 'Launch Docs');
+    const priv = await mk('Secret C', 'Launch Docs');
+    const other = await mk('Unrelated D', 'Other Group');
+    for (const r of [a, b, priv, other]) assert.equal(r.status, 201, r.text);
+
+    // Share only Spec A and Spec B with the reader; keep Secret C private.
+    for (const id of [a.json.id, b.json.id]) {
+      assert.equal((await send(`/api/artifacts/${id}/sharing`, {
+        method: 'PUT', cookie: owner.cookie, body: { userId: reader.user.id, permission: 'read' },
+      })).status, 200);
+    }
+
+    // Artifact info carries the collection name.
+    const infoA = await send(`/api/artifacts/${a.json.id}`, { cookie: reader.cookie });
+    assert.equal(infoA.status, 200);
+    assert.equal(infoA.json.collection, 'Launch Docs');
+
+    // Signed-in owner sees all three siblings in the collection (not Unrelated D).
+    const ownerSibs = await send(`/api/library?collection=${encodeURIComponent('Launch Docs')}&sort=recent&limit=20`, { cookie: owner.cookie });
+    assert.equal(ownerSibs.status, 200);
+    assert.deepEqual(ownerSibs.json.artifacts.map(x => x.id).sort(), [a.json.id, b.json.id, priv.json.id].sort());
+
+    // Signed-in reader sees only Spec A and Spec B — never Secret C.
+    const readerSibs = await send(`/api/library?collection=${encodeURIComponent('Launch Docs')}&sort=recent&limit=20`, { cookie: reader.cookie });
+    assert.equal(readerSibs.status, 200);
+    assert.deepEqual(readerSibs.json.artifacts.map(x => x.id).sort(), [a.json.id, b.json.id].sort());
+
+    // Anonymous capability-link reader gets 401 on the library endpoint (zero leak).
+    const readToken = (await send(`/api/artifacts/${a.json.id}`, { cookie: owner.cookie })).json.readToken;
+    const anonSibs = await send(`/api/library?collection=${encodeURIComponent('Launch Docs')}`, { token: readToken });
+    assert.equal(anonSibs.status, 401);
+  });
+});
+
 if (process.env.VIEWER_WORKSPACE_QA === '1') test('real browser: the viewer workspace, inspector and account boundary', { timeout: 180000 }, async () => {
   const { viewerWorkspaceQA } = await import('../browser/viewer-workspace-browser.mjs');
   const output = process.env.VIEWER_WORKSPACE_QA_OUTPUT || join(work, 'browser');
