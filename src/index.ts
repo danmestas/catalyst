@@ -48,7 +48,7 @@
 import { Repo } from './repo';
 import { preview } from './preview';
 import { publicationRoutes } from './publications';
-import { accountRoutes, artifactCaller, csrf, identity, normalizeCollection, readBody } from './accounts';
+import { accountRoutes, artifactCaller, csrf, identity, normalizeCollection, normalizeProject, normalizeTopics, parseTopicParams, readBody } from './accounts';
 import { Registry, type Entry } from './registry';
 import { wakeDormant, dormantRole, dormantView, runDormancy } from './dormant';
 import { blobKey, blobLinks, getBlob, missingBlobs, pointersIn, putBlob } from './blobs';
@@ -112,6 +112,7 @@ interface CreateBody {
   cleanLink?: boolean;
   project?: string | null;
   collection?: string | null;
+  topics?: string[];
   embeddable?: boolean;
 }
 
@@ -126,13 +127,15 @@ async function handleCreate(req: Request, env: Env): Promise<Response> {
   if (!b || !validFiles(b.files) || !Object.keys(b.files).length) {
     return json({ error: 'Body must be JSON with files: { "index.html": "<base64>", ... }' }, 400);
   }
-  if (b.slug != null && !/^[a-z0-9-]{1,64}$/.test(b.slug)) {
-    return json({ error: 'slug must be 1-64 chars: lowercase letters, digits, hyphens' }, 400);
+  if (b.slug != null && (!/^[a-z0-9-]{1,64}$/.test(b.slug) || b.slug === 'organize')) {
+    return json({ error: 'slug must be 1-64 chars: lowercase letters, digits, hyphens (and not reserved)' }, 400);
   }
   if (!validIcon(b.icon)) return json({ error: `icon must be null or one of: ${ICON_NAMES.join(', ')}` }, 400);
   if (!validProject(b.project)) return json({ error: PROJECT_ERROR }, 400);
   const parsedCollection = normalizeCollection(b.collection);
   if ('error' in parsedCollection) return json({ error: parsedCollection.error }, 400);
+  const parsedTopics = normalizeTopics(b.topics);
+  if ('error' in parsedTopics) return json({ error: parsedTopics.error }, 400);
   if (b.embeddable !== undefined && typeof b.embeddable !== 'boolean') return json({ error: 'embeddable must be boolean' }, 400);
   const pointers = pointersIn(b.files);
   const shas = Object.values(pointers).map(p => p.sha256);
@@ -147,7 +150,7 @@ async function handleCreate(req: Request, env: Env): Promise<Response> {
   const writeToken = genToken();
   const cleanToken = b.cleanLink === true ? genToken() : '';
 
-  if (!(await registry(env).add({ id, slug: b.slug ?? null, title, createdAt: now, updatedAt: now, expiresAt, tip: '', ownerId: actor.user?.id ?? 'instance-owner', icon: b.icon ?? 'document', project: b.project ?? null, collection: parsedCollection.value, embeddable: b.embeddable === true }))) {
+  if (!(await registry(env).add({ id, slug: b.slug ?? null, title, createdAt: now, updatedAt: now, expiresAt, tip: '', ownerId: actor.user?.id ?? 'instance-owner', icon: b.icon ?? 'document', project: b.project ?? null, collection: parsedCollection.value, topics: parsedTopics.value, embeddable: b.embeddable === true }))) {
     return json({ error: 'Slug already in use' }, 409);
   }
   // The Repo indexes only blobs already authorized for this artifact. Retain
@@ -185,15 +188,40 @@ async function handleCreate(req: Request, env: Env): Promise<Response> {
 async function handleList(req: Request, env: Env): Promise<Response> {
   const actor = await identity(req, env);
   if (!actor.legacy && !actor.user) return json({ error: 'Unauthorized' }, 401);
-  const limit = Math.min(Math.max(parseInt(new URL(req.url).searchParams.get('limit') ?? '50', 10) || 50, 1), 200);
-  const origin = new URL(req.url).origin;
-  const entries = actor.legacy ? await registry(env).list(limit) : (await registry(env).library(actor.user!, { admin: false, view: 'all', status: 'active', cursor: '', q: '', ownerId: '', limit })).artifacts;
-  const artifacts = entries.map(e => ({
-    id: e.id, title: e.title, tip: e.tip, icon: e.icon ?? 'document',
-    collection: e.collection ?? null, embeddable: !!e.embeddable,
-    createdAt: isoOrNull(e.createdAt), updatedAt: isoOrNull(e.updatedAt), expiresAt: isoOrNull(e.expiresAt),
-    viewerUrl: `${origin}/v/${e.slug ?? e.id}`,
-  }));
+  const url = new URL(req.url);
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 1), 200);
+  const rawCollection = url.searchParams.get('collection');
+  let collection = '';
+  if (rawCollection !== null) {
+    const parsedCollection = normalizeCollection(rawCollection);
+    if ('error' in parsedCollection) return json({ error: parsedCollection.error }, 400);
+    collection = parsedCollection.value ?? '';
+  }
+  const parsedTopics = parseTopicParams(url);
+  if ('error' in parsedTopics) return json({ error: parsedTopics.error }, 400);
+  const topics = parsedTopics.value;
+  const rawProject = url.searchParams.get('project');
+  let project = '';
+  if (rawProject !== null) {
+    const parsedProject = normalizeProject(rawProject);
+    if ('error' in parsedProject) return json({ error: parsedProject.error }, 400);
+    project = parsedProject.value ?? '';
+  }
+  const origin = url.origin;
+  const entries = actor.legacy
+    ? await registry(env).list(limit, { collection, topics, project })
+    : (await registry(env).library(actor.user!, { admin: false, view: 'all', status: 'active', cursor: '', q: '', ownerId: '', collection, topics, project, limit })).artifacts;
+  const artifacts = entries.map(e => {
+    const canSeeProject = actor.legacy || ('canManage' in e && !!e.canManage);
+    return {
+      id: e.id, title: e.title, tip: e.tip, icon: e.icon ?? 'document',
+      collection: e.collection ?? null, topics: e.topics ?? [],
+      ...(canSeeProject ? { project: e.project ?? null } : {}),
+      embeddable: !!e.embeddable,
+      createdAt: isoOrNull(e.createdAt), updatedAt: isoOrNull(e.updatedAt), expiresAt: isoOrNull(e.expiresAt),
+      viewerUrl: `${origin}/v/${e.slug ?? e.id}`,
+    };
+  });
   return json({ artifacts });
 }
 
@@ -205,6 +233,8 @@ interface UpdateBody {
   title?: string;
   files?: Record<string, string>;
   project?: string | null;
+  collection?: string | null;
+  topics?: string[];
 }
 
 /**
@@ -228,7 +258,7 @@ async function serveDormant(req: Request, env: Env, entry: Entry, rest: string, 
     const readOnly = actor.user?.credential_access === 'read';
     if (role === 'clean') return json({ id, title: entry.title, icon: entry.icon ?? 'document', role, tip, canComment: false, canModerate: false, guestDiscussion: false, dormant: true });
     return json({
-      ...view.info, id, title: entry.title, icon: entry.icon ?? 'document', collection: entry.collection ?? null, embeddable: !!entry.embeddable, role, authority, expiresAt: null, canManage,
+      ...view.info, id, title: entry.title, icon: entry.icon ?? 'document', collection: entry.collection ?? null, topics: entry.topics ?? [], ...(canManage ? { project: entry.project ?? null } : {}), embeddable: !!entry.embeddable, role, authority, expiresAt: null, canManage,
       ...(readOnly ? { credentialAccess: 'read' } : {}),
       // A comment link or the edit link may still comment: posting wakes the page.
       canComment: role === 'comment' || role === 'write', canModerate: role === 'comment' || role === 'write',
@@ -352,7 +382,7 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
         stub.op(who, { op: 'uvGet', name: ATTACHED_FILE }) as Promise<FossilReply<{ data: string | null }>>,
       ]);
       return json({
-        id, title: meta?.title, icon: entry?.icon ?? 'document', collection: entry?.collection ?? null, embeddable: !!entry?.embeddable, role, authority, expiresAt: isoOrNull(meta?.expiresAt ?? null), ...r.result, canManage,
+        id, title: meta?.title, icon: entry?.icon ?? 'document', collection: entry?.collection ?? null, topics: entry?.topics ?? [], ...(canManage ? { project: entry?.project ?? null } : {}), embeddable: !!entry?.embeddable, role, authority, expiresAt: isoOrNull(meta?.expiresAt ?? null), ...r.result, canManage,
         ...(readOnly ? { credentialAccess: 'read' } : {}),
         // A read-link holder (or a read-role account) may discuss as a guest;
         // moderation stays with the existing comment and edit roles.
@@ -369,9 +399,14 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
         return json({ error: 'Body must be JSON with parent (the check-in you started from) and files' }, 400);
       }
       if (b.title !== undefined && actor.user && !canManage) return json({ error: 'Artifact owner required to rename', code: 'owner_required' }, 403);
+      if ((b.collection !== undefined || b.topics !== undefined) && actor.user && !canManage) return json({ error: 'Artifact owner required to organize', code: 'owner_required' }, 403);
       if ((await stub.role(who)) !== 'write') return reply(await stub.op(who, { op: 'commit' }));
       if (!validIcon(b.icon)) return json({ error: `icon must be null or one of: ${ICON_NAMES.join(', ')}` }, 400);
       if (!validProject(b.project)) return json({ error: PROJECT_ERROR }, 400);
+      const parsedCollection = b.collection === undefined ? undefined : normalizeCollection(b.collection);
+      if (parsedCollection && 'error' in parsedCollection) return json({ error: parsedCollection.error }, 400);
+      const parsedTopics = b.topics === undefined ? undefined : normalizeTopics(b.topics);
+      if (parsedTopics && 'error' in parsedTopics) return json({ error: parsedTopics.error }, 400);
       const pointers = pointersIn(b.files);
       // Record the references before checking R2, so no other artifact's deletion removes these blobs mid-commit.
       // Blobs being deleted are not referenced, and so count as missing.
@@ -383,14 +418,18 @@ async function artifactRequest(req: Request, env: Env, ctx: ExecutionContext, id
         op: 'commit', parent: b.parent, files: b.files, comment: String(b.message ?? 'Update').slice(0, 1000), user,
       })) as FossilReply<{ tip: string }>;
       const title = typeof b.title === 'string' ? b.title.slice(0, 300) : undefined;
-      if (r.code === 'unchanged' && r.result?.tip && b.icon !== undefined && (b.icon ?? 'document') !== (entry?.icon ?? 'document')) {
+      const collectionChanged = parsedCollection !== undefined && parsedCollection.value !== (entry?.collection ?? null);
+      const topicsChanged = parsedTopics !== undefined && JSON.stringify(parsedTopics.value) !== JSON.stringify(entry?.topics ?? []);
+      const iconChanged = b.icon !== undefined && (b.icon ?? 'document') !== (entry?.icon ?? 'document');
+      const nextProject = actor.user && !canManage ? null : (b.project ?? null);
+      if (r.code === 'unchanged' && r.result?.tip && (iconChanged || collectionChanged || topicsChanged)) {
         if (title) await stub.rename(title);
-        await registry(env).touch(id, undefined, title, b.icon);
+        await registry(env).touch(id, undefined, title, b.icon, nextProject, parsedCollection?.value, parsedTopics?.value);
         return json({ tip: r.result.tip, parent: r.result.tip });
       }
       if (!r.ok || !r.result) return reply(r);
       if (title) await stub.rename(title);
-      await registry(env).touch(id, r.result.tip, title, b.icon, b.project ?? null);
+      await registry(env).touch(id, r.result.tip, title, b.icon, nextProject, parsedCollection?.value, parsedTopics?.value);
       if (actor.legacy || actor.user) await registry(env).consumeUploads(principal(actor), allowed);
       wakeOnHeader(env, ctx, req, id, r.result.tip, user);
       return json(r.result);

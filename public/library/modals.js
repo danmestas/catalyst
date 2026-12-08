@@ -2,6 +2,7 @@
 
 import { encodeFiles, readFileList, withBlobs } from '../client.js';
 import { isBlob } from '../blobs.js';
+import { formatTopics, parseTopicInput } from '../organization.js';
 import { $, button, dateText, dateTimeText, localDateTimeValue, message, node, timeZoneName } from './dom.js';
 import { agentReadGuide, cliSetupGuide } from './admin.js';
 
@@ -15,8 +16,8 @@ function withEntry(files) {
 }
 
 export function createLibraryModals({
-  api, getUser, getEpoch, mine, viewerUrl, loadPage, loadRecent, loadPeople,
-  setOptions, clearStaleList, notify, onPublished,
+  api, getUser, getEpoch, getCollections, getTopics, mine, viewerUrl, loadPage, loadRecent, loadPeople,
+  setOptions, clearStaleList, notify, onPublished, onOrganized,
 }) {
   let dialogSequence = 0;
   let dialogFocus = null;
@@ -116,6 +117,120 @@ export function createLibraryModals({
         }, true), 'danger'));
     openDialog(item.title || 'Untitled artifact', details, actions,
       node('p', { className: 'explain', textContent: 'While an artifact is in the recycle bin, none of its links open. Restoring it brings back the same links, history, comments and sharing.' }));
+  }
+
+  function collectionDatalist(id) {
+    const list = node('datalist', { id });
+    for (const c of getCollections?.() || []) list.append(node('option', { value: c.name }));
+    return list;
+  }
+
+  function topicSuggestions(targetInput) {
+    const existing = getTopics?.() || [];
+    if (!existing.length) return null;
+    const row = node('div', { className: 'org-chips' });
+    for (const t of existing.slice(0, 12)) {
+      const chip = button(`#${t.name}`, () => {
+        const rawTokens = targetInput.value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+        const normalized = rawTokens.map(s => s.replace(/^#/, '').toLowerCase());
+        const idx = normalized.indexOf(t.name);
+        if (idx >= 0) {
+          rawTokens.splice(idx, 1);
+        } else if (new Set(normalized).size < 12) {
+          rawTokens.push(t.name);
+        }
+        targetInput.value = rawTokens.join(', ');
+        targetInput.focus();
+      }, 'org-chip topic');
+      row.append(chip);
+    }
+    return row;
+  }
+
+  function openOrganize(item) {
+    const form = node('form');
+    const colList = collectionDatalist('organize-collections-list');
+    const colInput = formField(form, 'Collection (optional)', node('input', {
+      id: 'organize-collection', value: item.collection || '', maxLength: 60,
+      placeholder: 'e.g. catalyst-fast', autocomplete: 'off',
+    }));
+    colInput.setAttribute('list', colList.id);
+    form.append(colList);
+    const topicsInput = formField(form, 'Topics (comma- or space-separated)', node('input', {
+      id: 'organize-topics', value: formatTopics(item.topics), maxLength: 520,
+      placeholder: 'e.g. architecture, proposal, c11', autocomplete: 'off',
+    }));
+    const hints = topicSuggestions(topicsInput);
+    if (hints) form.append(hints);
+    const projectInput = formField(form, 'Repository (optional, owner/name)', node('input', {
+      id: 'organize-project', value: item.project || '', maxLength: 200,
+      placeholder: 'e.g. craft-design-group/catalyst', autocomplete: 'off',
+    }));
+    form.append(node('p', { className: 'explain', textContent: 'Collections group artifacts into one primary project bucket. Topics are lowercase tags for slicing across collections. Leave Collection empty to clear it.' }));
+    submit(form, 'Save organization', async () => {
+      const parsedTopics = parseTopicInput(topicsInput.value);
+      if ('error' in parsedTopics) throw new Error(parsedTopics.error);
+      const collection = colInput.value.trim() || null;
+      const project = projectInput.value.trim() || null;
+      await api(`/api/artifacts/${encodeURIComponent(item.id)}/manage`, {
+        method: 'PATCH',
+        body: { collection, topics: parsedTopics.value, project },
+      });
+      notify('Organization updated.');
+    });
+    openDialog('Organize artifact', form);
+    colInput.focus();
+  }
+
+  function openBulkOrganize(ids, mode = 'collection') {
+    if (!ids.length) return;
+    const form = node('form');
+    const countLabel = `${ids.length} artifact${ids.length === 1 ? '' : 's'}`;
+    if (mode === 'collection') {
+      const colList = collectionDatalist('bulk-collections-list');
+      const colInput = formField(form, `Collection for ${countLabel}`, node('input', {
+        id: 'bulk-collection-input', maxLength: 60,
+        placeholder: 'Collection name (leave blank to clear)', autocomplete: 'off',
+      }));
+      colInput.setAttribute('list', colList.id);
+      form.append(colList);
+      form.append(node('p', { className: 'explain', textContent: 'Leave the field blank and save to remove the collection from all selected artifacts.' }));
+      submit(form, 'Apply collection', async () => {
+        const collection = colInput.value.trim() || null;
+        await api('/api/artifacts/organize', { method: 'POST', body: { ids, collection } });
+        onOrganized?.();
+        notify(collection ? `Moved ${countLabel} to ${collection}.` : `Cleared collection on ${countLabel}.`);
+      });
+      openDialog(`Set collection (${countLabel})`, form);
+      colInput.focus();
+      return;
+    }
+    const addInput = formField(form, `Add topics to ${countLabel}`, node('input', {
+      id: 'bulk-add-topics', maxLength: 520,
+      placeholder: 'e.g. architecture, proposal', autocomplete: 'off',
+    }));
+    const addHints = topicSuggestions(addInput);
+    if (addHints) form.append(addHints);
+    const removeInput = formField(form, `Remove topics from ${countLabel} (optional)`, node('input', {
+      id: 'bulk-remove-topics', maxLength: 520,
+      placeholder: 'e.g. draft', autocomplete: 'off',
+    }));
+    form.append(node('p', { className: 'explain', textContent: 'Existing topics on each artifact are kept unless listed in Remove topics.' }));
+    submit(form, 'Update topics', async () => {
+      const add = parseTopicInput(addInput.value);
+      if ('error' in add) throw new Error(add.error);
+      const remove = parseTopicInput(removeInput.value);
+      if ('error' in remove) throw new Error(remove.error);
+      if (!add.value.length && !remove.value.length) throw new Error('Enter at least one topic to add or remove.');
+      await api('/api/artifacts/organize', {
+        method: 'POST',
+        body: { ids, ...(add.value.length ? { addTopics: add.value } : {}), ...(remove.value.length ? { removeTopics: remove.value } : {}) },
+      });
+      onOrganized?.();
+      notify(`Updated topics on ${countLabel}.`);
+    });
+    openDialog(`Update topics (${countLabel})`, form);
+    addInput.focus();
   }
 
   function openRename(item) {
@@ -276,6 +391,9 @@ export function createLibraryModals({
       // Your own access is only news when the artifact is someone else's.
       ...(item.canManage ? [] : [['Access', item.permission === 'write' ? 'Can edit' : 'Can view']]),
       ['Status', item.dormantAt ? 'Dormant, read-only until its next edit or comment' : item.archived ? 'Archived' : 'Active'],
+      ...(item.collection ? [['Collection', item.collection]] : []),
+      ...(item.topics?.length ? [['Topics', item.topics.map(t => `#${t}`).join(' ')]] : []),
+      ...(item.canManage && item.project ? [['Repository', item.project]] : []),
       ['Updated', dateText(item.updatedAt)],
       ['Created', dateText(item.createdAt)],
       ['Expires', item.expiresAt ? dateTimeText(item.expiresAt) : 'Does not expire'],
@@ -287,7 +405,7 @@ export function createLibraryModals({
         notify(item.starred ? 'Artifact unstarred.' : 'Artifact starred.');
       })));
     if (item.canManage) {
-      actions.append(button('Manage access', () => openSharing(item)), button('Rename', () => openRename(item)),
+      actions.append(button('Organize…', () => openOrganize(item)), button('Manage access', () => openSharing(item)), button('Rename', () => openRename(item)),
         button('Expiration', () => openExpiration(item)),
         button(item.archived ? 'Restore to library' : 'Archive artifact', () => confirmAction(item.archived ? 'Restore artifact?' : 'Archive artifact?',
           item.archived ? 'This artifact will return to the library. Its existing sharing stays the same.' : 'This hides the artifact from the default library. Existing links and named access will still work. You can restore it from Archived; the instance owner can also restore it from Every artifact.',
@@ -338,6 +456,11 @@ export function createLibraryModals({
     const chosen = node('p', { className: 'tiny', role: 'status' });
     form.append(chosen);
     const title = formField(form, 'Artifact title', node('input', { id: 'upload-title', required: true, maxLength: 200 }));
+    const colList = collectionDatalist('upload-collections-list');
+    const collection = formField(form, 'Collection (optional)', node('input', { id: 'upload-collection', maxLength: 60, placeholder: 'e.g. catalyst-fast', autocomplete: 'off' }));
+    collection.setAttribute('list', colList.id);
+    form.append(colList);
+    const topics = formField(form, 'Topics (optional)', node('input', { id: 'upload-topics', maxLength: 520, placeholder: 'e.g. architecture, proposal', autocomplete: 'off' }));
     const ttl = formField(form, 'Lifespan', node('select', { id: 'upload-ttl' },
       node('option', { value: 'never', textContent: 'Never expires (for sharing or reference)' }),
       node('option', { value: '86400', textContent: '24 hours (short-lived / sign-off)' }),
@@ -379,8 +502,11 @@ export function createLibraryModals({
       if (inline > 7 * 1024 * 1024) throw new Error('The HTML, CSS and other text files must be no larger than 7 MB together.');
       const stored = await withBlobs(picked, '/api/blobs', '', path => { chosen.textContent = `Uploading ${path}…`; });
       chosen.textContent = 'Publishing…';
+      const parsedTopics = parseTopicInput(topics.value);
+      if ('error' in parsedTopics) throw new Error(parsedTopics.error);
+      const col = collection.value.trim() || null;
       const ttlSeconds = ttl.value === 'never' ? null : Number(ttl.value);
-      await api('/api/artifacts', { method: 'POST', body: { title: trimmed, ttlSeconds, files: encodeFiles(stored) } });
+      await api('/api/artifacts', { method: 'POST', body: { title: trimmed, ttlSeconds, ...(col ? { collection: col } : {}), ...(parsedTopics.value.length ? { topics: parsedTopics.value } : {}), files: encodeFiles(stored) } });
       onPublished();
       notify('Artifact published. Find it in Created by me.');
     });
@@ -420,5 +546,5 @@ export function createLibraryModals({
     name.focus();
   }
 
-  return { openDialog, closeDialog, confirmAction, openManage, openSharing, openSuspend, openInvite, openUpload, openCreateCredential };
+  return { openDialog, closeDialog, confirmAction, openManage, openOrganize, openBulkOrganize, openSharing, openSuspend, openInvite, openUpload, openCreateCredential };
 }

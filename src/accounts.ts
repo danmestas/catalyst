@@ -112,6 +112,49 @@ export function normalizeCollection(value: unknown): { value: string | null } | 
   if (trimmed.length > 60 || /[\u0000-\u001f\u007f]/.test(trimmed)) return { error: 'collection must be 1–60 printable characters' };
   return { value: trimmed };
 }
+export function normalizeProject(value: unknown): { value: string | null } | { error: string } {
+  if (value === undefined || value === null) return { value: null };
+  if (typeof value !== 'string') return { error: 'project must be 1-200 characters: letters, digits, dot, underscore, slash and hyphen' };
+  const trimmed = value.trim();
+  if (!trimmed) return { value: null };
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(trimmed) || trimmed.includes('..')) {
+    return { error: 'project must be 1-200 characters: letters, digits, dot, underscore, slash and hyphen' };
+  }
+  return { value: trimmed };
+}
+export function normalizeTopic(value: unknown): { value: string } | { error: string } {
+  if (typeof value !== 'string') return { error: 'each topic must be a string (1-40 lowercase characters)' };
+  const raw = value.trim().replace(/^#/, '').toLowerCase();
+  if (!raw || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(raw)) {
+    return { error: 'each topic must be 1-40 chars: lowercase letters, digits, dot, underscore, or hyphen' };
+  }
+  return { value: raw };
+}
+export function normalizeTopics(value: unknown): { value: string[] } | { error: string } {
+  if (value === undefined || value === null) return { value: [] };
+  if (!Array.isArray(value)) return { error: 'topics must be an array of up to 12 topic slugs' };
+  const out = new Set<string>();
+  for (const item of value) {
+    const parsed = normalizeTopic(item);
+    if ('error' in parsed) return parsed;
+    out.add(parsed.value);
+    if (out.size > 12) return { error: 'at most 12 topics per artifact are allowed' };
+  }
+  return { value: [...out].sort() };
+}
+export function parseTopicParams(url: URL): { value: string[] } | { error: string } {
+  const raw = url.searchParams.getAll('topic').flatMap(v => v.split(',')).map(v => v.trim()).filter(Boolean);
+  if (!raw.length) return { value: [] };
+  return normalizeTopics(raw);
+}
+function quarryOrigin(env: Env): string | null {
+  const raw = (env as unknown as Record<string, string | undefined>).QUARRY_ORIGIN?.trim() ?? '';
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    return u.origin === raw && !u.username && !u.password && (u.protocol === 'https:' || loopback(u)) ? u.origin : null;
+  } catch { return null; }
+}
 const limitOf = (url: URL) => Math.min(100,Math.max(1,Number.parseInt(url.searchParams.get('limit') ?? '25',10)||25));
 
 async function libraryResults(req: Request, env: Env, user: Account | null, admin: boolean, scope: { artifactId?:string; artifactPermission?:'read' | 'comment' | 'write'; credentialKey?:string } = {}): Promise<Response> {
@@ -146,8 +189,18 @@ async function libraryResults(req: Request, env: Env, user: Account | null, admi
     if ('error' in parsedCollection) return error(parsedCollection.error);
     collection = parsedCollection.value ?? '';
   }
+  const parsedTopics = parseTopicParams(url);
+  if ('error' in parsedTopics) return error(parsedTopics.error);
+  const topics = parsedTopics.value;
+  const rawProject = url.searchParams.get('project');
+  let project = '';
+  if (rawProject !== null) {
+    const parsedProject = normalizeProject(rawProject);
+    if ('error' in parsedProject) return error(parsedProject.error);
+    project = parsedProject.value ?? '';
+  }
   const cursorKind = pagination ? '' : accountLibrary ? 'library' : q ? 'search' : '';
-  const queryKey = cursorKind ? await sha256hex(JSON.stringify([searchTerms(q),sort,admin,view,status,expiry,ownerId,collection,user?.id ?? scope.credentialKey ?? 'instance',scope.artifactId ?? '',...(accountLibrary ? [url.pathname] : [])])) : '';
+  const queryKey = cursorKind ? await sha256hex(JSON.stringify([searchTerms(q),sort,admin,view,status,expiry,ownerId,collection,topics,project,user?.id ?? scope.credentialKey ?? 'instance',scope.artifactId ?? '',...(accountLibrary ? [url.pathname] : [])])) : '';
   if (cursor && cursorKind) {
     try {
       const wrapped = JSON.parse(cursor);
@@ -169,7 +222,7 @@ async function libraryResults(req: Request, env: Env, user: Account | null, admi
     } catch { return error('Invalid cursor'); }
   }
   const includeSharingSummary = accountLibrary && !req.headers.has('Authorization') && !!sessionToken(req);
-  const result = await registry(env).library(user,{admin,view,status,cursor,sort,expiry,q,ownerId,collection,limit:pagination?.pageSize ?? limitOf(url),...(pagination ? {page:pagination.page} : {}),...scope,includeSharingSummary});
+  const result = await registry(env).library(user,{admin,view,status,cursor,sort,expiry,q,ownerId,collection,topics,project,limit:pagination?.pageSize ?? limitOf(url),...(pagination ? {page:pagination.page} : {}),...scope,includeSharingSummary});
   const artifacts = result.artifacts.map(e => {
     const document = {id:e.id,slug:e.slug,title:e.title,tip:e.tip,icon:e.icon,searchIndex:e.searchIndex,...(e.search ? {search:e.search} : {}),
       createdAt:isoOrNull(e.createdAt),updatedAt:isoOrNull(e.updatedAt),expiresAt:isoOrNull(e.expiresAt),viewerUrl:`${url.origin}/v/${e.slug ?? e.id}`};
@@ -188,13 +241,17 @@ async function libraryResults(req: Request, env: Env, user: Account | null, admi
 /** Account routes; null leaves the existing artifact/sync API in charge. */
 export async function accountRoutes(req: Request, env: Env): Promise<Response | null> {
   const url = new URL(req.url), path = url.pathname, method = req.method;
-  if (!/^\/api\/(session$|auth\/|library$|search$|admin\/|people(?:\/|$)|invitations$|credentials(?:\/|$)|bin(?:\/[^/]+(?:\/restore)?)?$|artifacts\/[^/]+\/(sharing|manage|star|expiration-state)$)/.test(path)) return null;
+  if (!/^\/api\/(session$|auth\/|library$|search$|admin\/|people(?:\/|$)|invitations$|credentials(?:\/|$)|bin(?:\/[^/]+(?:\/restore)?)?$|artifacts\/(?:organize$|[^/]+\/(?:sharing|manage|star|expiration-state)$))/.test(path)) return null;
   const r = registry(env); const actor = await identity(req,env);
-  if (path==='/api/session' && method==='GET') return json({
-    user:actor.user ? publicUser(actor.user) : null,
-    ...(actor.legacy ? { legacy:true } : {}),
-    ...(actor.user?.credential_access ? { credentialAccess:actor.user.credential_access } : {}),
-  });
+  if (path==='/api/session' && method==='GET') {
+    const qOrigin = quarryOrigin(env);
+    return json({
+      user:actor.user ? publicUser(actor.user) : null,
+      ...(actor.legacy ? { legacy:true } : {}),
+      ...(actor.user?.credential_access ? { credentialAccess:actor.user.credential_access } : {}),
+      ...(qOrigin ? { quarryOrigin:qOrigin } : {}),
+    });
+  }
   if (path==='/api/session' && method==='PATCH') {
     if (!actor.user) return error('Sign in required',401);
     const b = await smallBody(req); const name = typeof b?.name==='string' ? b.name.trim() : '';
@@ -340,6 +397,44 @@ export async function accountRoutes(req: Request, env: Env): Promise<Response | 
     }
     return error('Method not allowed',405);
   }
+  if (path==='/api/artifacts/organize') {
+    if (method!=='POST') return error('Method not allowed',405);
+    if (!actor.legacy && !actor.user) return error('Sign in required',401);
+    const b = await readBody(req,65536);
+    if (!b || !Array.isArray(b.ids) || !b.ids.length || b.ids.length > 100) return error('ids must be a non-empty array of at most 100 artifact IDs');
+    if (Object.keys(b).some(k => !['ids','collection','project','topics','addTopics','removeTopics'].includes(k))) return error('Invalid organize request');
+    const ids: string[] = [];
+    for (const raw of b.ids) {
+      if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(raw)) return error('Invalid artifact ID in ids');
+      ids.push(raw);
+    }
+    if (b.topics !== undefined && (b.addTopics !== undefined || b.removeTopics !== undefined)) {
+      return error('Cannot combine topics with addTopics or removeTopics');
+    }
+    const parsedCollection = b.collection === undefined ? undefined : normalizeCollection(b.collection);
+    if (parsedCollection && 'error' in parsedCollection) return error(parsedCollection.error);
+    const parsedProject = b.project === undefined ? undefined : normalizeProject(b.project);
+    if (parsedProject && 'error' in parsedProject) return error(parsedProject.error);
+    const parsedTopics = b.topics === undefined ? undefined : normalizeTopics(b.topics);
+    if (parsedTopics && 'error' in parsedTopics) return error(parsedTopics.error);
+    const parsedAdd = b.addTopics === undefined ? undefined : normalizeTopics(b.addTopics);
+    if (parsedAdd && 'error' in parsedAdd) return error(parsedAdd.error);
+    const parsedRemove = b.removeTopics === undefined ? undefined : normalizeTopics(b.removeTopics);
+    if (parsedRemove && 'error' in parsedRemove) return error(parsedRemove.error);
+    if (parsedCollection === undefined && parsedProject === undefined && parsedTopics === undefined && parsedAdd === undefined && parsedRemove === undefined) {
+      return error('Specify collection, project, topics, addTopics, or removeTopics');
+    }
+    const outcome = await r.organize(actor.user?.id ?? 'instance-owner', actor.legacy || actor.user?.role === 'owner', {
+      ids,
+      ...(parsedCollection !== undefined ? { collection: parsedCollection.value } : {}),
+      ...(parsedProject !== undefined ? { project: parsedProject.value } : {}),
+      ...(parsedTopics !== undefined ? { topics: parsedTopics.value } : {}),
+      ...(parsedAdd !== undefined ? { addTopics: parsedAdd.value } : {}),
+      ...(parsedRemove !== undefined ? { removeTopics: parsedRemove.value } : {}),
+    });
+    if (!outcome.ok) return error(outcome.error, outcome.status);
+    return json({ ok: true, updated: outcome.updated, ids: outcome.ids });
+  }
   const user = actor.user;
   if (!user) return error('Sign in required',401);
   const admin = user.role==='owner';
@@ -449,12 +544,16 @@ export async function accountRoutes(req: Request, env: Env): Promise<Response | 
       }
     }
     if (artifact[2]==='manage' && method==='PATCH') {
-      const b = await smallBody(req); if (!b || !Object.keys(b).length || Object.keys(b).some(k => !['archived','ownerId','title','expiresAt','collection','embeddable'].includes(k))) return error('Invalid management request');
+      const b = await smallBody(req); if (!b || !Object.keys(b).length || Object.keys(b).some(k => !['archived','ownerId','title','expiresAt','collection','topics','project','embeddable'].includes(k))) return error('Invalid management request');
       if (b.archived!==undefined && typeof b.archived!=='boolean') return error('archived must be boolean');
       if (b.embeddable!==undefined && typeof b.embeddable!=='boolean') return error('embeddable must be boolean');
       if (b.title!==undefined && (typeof b.title!=='string' || !b.title.trim() || b.title.length>300)) return error('Title must have 1–300 characters');
       const parsedCollection = b.collection === undefined ? undefined : normalizeCollection(b.collection);
       if (parsedCollection && 'error' in parsedCollection) return error(parsedCollection.error);
+      const parsedTopics = b.topics === undefined ? undefined : normalizeTopics(b.topics);
+      if (parsedTopics && 'error' in parsedTopics) return error(parsedTopics.error);
+      const parsedProject = b.project === undefined ? undefined : normalizeProject(b.project);
+      if (parsedProject && 'error' in parsedProject) return error(parsedProject.error);
       if (b.ownerId!==undefined) {
         if (!admin) return error('Only instance owner may transfer artifacts',403);
         const target = typeof b.ownerId==='string' ? await r.account(b.ownerId) : null;
@@ -485,6 +584,8 @@ export async function accountRoutes(req: Request, env: Env): Promise<Response | 
         ...changes,
         ...(renamed ? { title:renamed } : {}),
         ...(parsedCollection ? { collection:parsedCollection.value } : {}),
+        ...(parsedTopics ? { topics:parsedTopics.value } : {}),
+        ...(parsedProject ? { project:parsedProject.value } : {}),
       });
       // Each change a request makes is audited under its own kind; a combined
       // request must not lose the expiration to a rename or archive. The
@@ -495,6 +596,8 @@ export async function accountRoutes(req: Request, env: Env): Promise<Response | 
       if (changes.archived !== undefined) audited.push([changes.archived ? 'archive' : 'restore', entry.title]);
       if (changes.ownerId) audited.push(['transfer', entry.title]);
       if (parsedCollection) audited.push(['collection', renamed ?? entry.title]);
+      if (parsedTopics) audited.push(['topics', renamed ?? entry.title]);
+      if (parsedProject) audited.push(['project', renamed ?? entry.title]);
       if (changes.embeddable !== undefined) audited.push(['embeddable', renamed ?? entry.title]);
       for (const [action, title] of audited) await r.audit(user.id, action, id, title);
       // Report the projection honestly: the deadline is durable either way, but

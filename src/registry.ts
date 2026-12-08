@@ -22,6 +22,8 @@ export interface Entry {
   dormantAt?: number | null;
   /** Optional user-defined collection/folder name (1-60 chars). */
   collection?: string | null;
+  /** Optional lowercase topic slugs (0-12 per artifact). */
+  topics?: string[];
   /** Whether the artifact's clean read link (/c/:id) may be framed in third-party embeds. */
   embeddable?: boolean;
 }
@@ -165,7 +167,9 @@ export class Registry extends DurableObject<Env> {
       CREATE VIRTUAL TABLE IF NOT EXISTS search_chunks USING fts5(artifact_id UNINDEXED,path UNINDEXED,text, tokenize='unicode61');
       CREATE TABLE IF NOT EXISTS search_backfill (artifact_id TEXT PRIMARY KEY,status TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS short_links (code TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('read','clean')), token TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER);
-      CREATE INDEX IF NOT EXISTS short_links_artifact ON short_links(artifact_id, mode, revoked_at);`);
+      CREATE INDEX IF NOT EXISTS short_links_artifact ON short_links(artifact_id, mode, revoked_at);
+      CREATE TABLE IF NOT EXISTS artifact_topics (artifact_id TEXT NOT NULL, topic TEXT NOT NULL, PRIMARY KEY(artifact_id, topic));
+      CREATE INDEX IF NOT EXISTS artifact_topics_topic ON artifact_topics(topic, artifact_id);`);
   }
   async searchBackfillStatus() {
     const rows = this.ctx.storage.sql.exec<{ status:string; n:number }>(`SELECT j.status,count(*) AS n FROM search_backfill j JOIN artifacts a ON a.id=j.artifact_id WHERE ${LIVE_A} GROUP BY j.status`,now()).toArray();
@@ -285,27 +289,41 @@ export class Registry extends DurableObject<Env> {
     });
   }
   async add(e: Entry): Promise<boolean> {
-    const sql = this.ctx.storage.sql;
-    if (e.slug != null) {
-      if (sql.exec(`SELECT 1 FROM artifacts WHERE slug = ? AND ${LIVE}`, e.slug, now()).toArray().length) return false;
-      // A page in the recycle bin, or past its deadline, gives up its slug and
-      // keeps its row: restoring it later reaches it by id.
-      sql.exec('UPDATE artifacts SET slug = NULL WHERE slug = ?', e.slug);
-    }
-    sql.exec('INSERT INTO artifacts (id,slug,title,created_at,updated_at,expires_at,tip,owner_id,icon,search_title,last_used_at,project,collection,embeddable) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', e.id,e.slug,e.title,e.createdAt,e.updatedAt,e.expiresAt,e.tip,e.ownerId ?? 'instance-owner',e.icon ?? 'document',normalizeSearchText(e.title),e.createdAt,e.project ?? null,e.collection ?? null,e.embeddable ? 1 : 0);
-    return true;
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      if (e.slug != null) {
+        if (sql.exec(`SELECT 1 FROM artifacts WHERE slug = ? AND ${LIVE}`, e.slug, now()).toArray().length) return false;
+        // A page in the recycle bin, or past its deadline, gives up its slug and
+        // keeps its row: restoring it later reaches it by id.
+        sql.exec('UPDATE artifacts SET slug = NULL WHERE slug = ?', e.slug);
+      }
+      sql.exec('INSERT INTO artifacts (id,slug,title,created_at,updated_at,expires_at,tip,owner_id,icon,search_title,last_used_at,project,collection,embeddable) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', e.id,e.slug,e.title,e.createdAt,e.updatedAt,e.expiresAt,e.tip,e.ownerId ?? 'instance-owner',e.icon ?? 'document',normalizeSearchText(e.title),e.createdAt,e.project ?? null,e.collection ?? null,e.embeddable ? 1 : 0);
+      for (const topic of e.topics ?? []) {
+        sql.exec('INSERT OR IGNORE INTO artifact_topics (artifact_id,topic) VALUES (?,?)', e.id, topic);
+      }
+      return true;
+    });
   }
   async resolve(key: string): Promise<string | null> {
     return this.ctx.storage.sql.exec<{ id: string }>(`SELECT id FROM artifacts WHERE (id = ? OR slug = ?) AND ${LIVE} LIMIT 1`,key,key,now()).toArray()[0]?.id ?? null;
   }
   async get(id: string): Promise<Entry | null> {
     const r = this.ctx.storage.sql.exec<Row>('SELECT * FROM artifacts WHERE id = ?', id).toArray()[0];
-    return r ? toEntry(r) : null;
+    if (!r) return null;
+    const topics = this.ctx.storage.sql.exec<{ topic: string }>('SELECT topic FROM artifact_topics WHERE artifact_id = ? ORDER BY topic ASC', id).toArray().map(t => t.topic);
+    return { ...toEntry(r), topics };
   }
-  async touch(id: string, tip?: string, title?: string, icon?: string | null, project?: string | null): Promise<void> {
-    // A page keeps the project it was first published from; an update only fills one in.
-    if (project) this.ctx.storage.sql.exec('UPDATE artifacts SET project = ? WHERE id = ? AND project IS NULL',project,id);
-    this.ctx.storage.sql.exec('UPDATE artifacts SET tip = COALESCE(?,tip), updated_at = ?, last_used_at = ?, title = COALESCE(?,title), icon = COALESCE(?,icon), search_title=COALESCE(?,search_title) WHERE id = ?',tip ?? null,now(),now(),title ?? null,icon === null ? 'document' : icon ?? null,title === undefined ? null : normalizeSearchText(title),id);
+  async touch(id: string, tip?: string, title?: string, icon?: string | null, project?: string | null, collection?: string | null, topics?: string[]): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      // A page keeps the project it was first published from; an update only fills one in.
+      if (project) sql.exec('UPDATE artifacts SET project = ? WHERE id = ? AND project IS NULL',project,id);
+      sql.exec('UPDATE artifacts SET tip = COALESCE(?,tip), updated_at = ?, last_used_at = ?, title = COALESCE(?,title), icon = COALESCE(?,icon), search_title=COALESCE(?,search_title), collection = CASE WHEN ? THEN ? ELSE collection END WHERE id = ?',tip ?? null,now(),now(),title ?? null,icon === null ? 'document' : icon ?? null,title === undefined ? null : normalizeSearchText(title),collection === undefined ? 0 : 1,collection ?? null,id);
+      if (topics !== undefined) {
+        sql.exec('DELETE FROM artifact_topics WHERE artifact_id = ?', id);
+        for (const topic of topics) sql.exec('INSERT OR IGNORE INTO artifact_topics (artifact_id,topic) VALUES (?,?)', id, topic);
+      }
+    });
   }
   /**
    * Delete an artifact's listing, and the R2 objects no other artifact points
@@ -332,7 +350,7 @@ export class Registry extends DurableObject<Env> {
             JSON.stringify({ reason:'expired', expiresAt: isoOrNull(context.expiresAt !== undefined ? context.expiresAt : row.expires_at) }));
         }
       }
-      for (const table of ['grants','stars','search_state','search_chunks','search_backfill','short_links']) sql.exec(`DELETE FROM ${table} WHERE artifact_id = ?`,id);
+      for (const table of ['grants','stars','search_state','search_chunks','search_backfill','short_links','artifact_topics']) sql.exec(`DELETE FROM ${table} WHERE artifact_id = ?`,id);
       sql.exec('DELETE FROM artifacts WHERE id = ?',id);
       const shasOf = (q: string) => sql.exec<{ sha: string }>(q,id).toArray().map(r => r.sha);
       // What the artifact points at, and what was uploaded to it but never used.
@@ -592,8 +610,33 @@ export class Registry extends DurableObject<Env> {
   async hasBlob(id: string, sha: string): Promise<boolean> {
     return this.ctx.storage.sql.exec('SELECT 1 FROM blob_refs WHERE sha = ? AND artifact_id = ?',sha,id).toArray().length > 0;
   }
-  async list(limit: number): Promise<Entry[]> {
-    return this.ctx.storage.sql.exec<Row>(`SELECT * FROM artifacts WHERE ${LIVE} ORDER BY updated_at DESC LIMIT ?`,now(),limit).toArray().map(toEntry);
+  async list(limit: number, filters: { collection?: string; topics?: string[]; project?: string } = {}): Promise<Entry[]> {
+    const sql = this.ctx.storage.sql;
+    const clauses = [LIVE_A];
+    const args: (string | number)[] = [now()];
+    if (filters.collection) { clauses.push('a.collection = ?'); args.push(filters.collection); }
+    if (filters.project) { clauses.push('a.project = ?'); args.push(filters.project); }
+    for (const topic of filters.topics ?? []) {
+      clauses.push('EXISTS (SELECT 1 FROM artifact_topics at WHERE at.artifact_id = a.id AND at.topic = ?)');
+      args.push(topic);
+    }
+    const rows = sql.exec<Row>(`SELECT a.* FROM artifacts a WHERE ${clauses.join(' AND ')} ORDER BY a.updated_at DESC LIMIT ?`, ...args, limit).toArray();
+    const topicMap = this.topicsFor(rows.map(r => r.id));
+    return rows.map(r => ({ ...toEntry(r), topics: topicMap.get(r.id) ?? [] }));
+  }
+  private topicsFor(ids: string[]): Map<string, string[]> {
+    const map = new Map<string, string[]>();
+    if (!ids.length) return map;
+    const rows = this.ctx.storage.sql.exec<{ artifact_id: string; topic: string }>(
+      `SELECT artifact_id, topic FROM artifact_topics WHERE artifact_id IN (${ids.map(() => '?').join(',')}) ORDER BY topic ASC`,
+      ...ids,
+    ).toArray();
+    for (const row of rows) {
+      let list = map.get(row.artifact_id);
+      if (!list) { list = []; map.set(row.artifact_id, list); }
+      list.push(row.topic);
+    }
+    return map;
   }
   async account(id: string): Promise<Account | null> { return this.ctx.storage.sql.exec<Account>('SELECT * FROM accounts WHERE id = ?',id).toArray()[0] ?? null; }
   async byEmail(email: string): Promise<Account | null> { return this.ctx.storage.sql.exec<Account>('SELECT * FROM accounts WHERE email = ?',email).toArray()[0] ?? null; }
@@ -775,22 +818,113 @@ export class Registry extends DurableObject<Env> {
     if (permission) this.ctx.storage.sql.exec('INSERT INTO grants VALUES (?,?,?) ON CONFLICT(artifact_id,user_id) DO UPDATE SET permission=excluded.permission',id,userId,permission);
     else this.ctx.storage.sql.exec('DELETE FROM grants WHERE artifact_id=? AND user_id=?',id,userId);
   }
-  async manage(id: string, changes: { archived?: boolean; ownerId?: string; title?: string; collection?: string | null; embeddable?: boolean }): Promise<void> {
+  async manage(id: string, changes: { archived?: boolean; ownerId?: string; title?: string; collection?: string | null; topics?: string[]; project?: string | null; embeddable?: boolean }): Promise<void> {
     this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
       sql.exec(
-        'UPDATE artifacts SET archived=COALESCE(?,archived),owner_id=COALESCE(?,owner_id),title=COALESCE(?,title),search_title=COALESCE(?,search_title),collection=CASE WHEN ? THEN ? ELSE collection END,embeddable=COALESCE(?,embeddable),updated_at=? WHERE id=?',
+        'UPDATE artifacts SET archived=COALESCE(?,archived),owner_id=COALESCE(?,owner_id),title=COALESCE(?,title),search_title=COALESCE(?,search_title),collection=CASE WHEN ? THEN ? ELSE collection END,project=CASE WHEN ? THEN ? ELSE project END,embeddable=COALESCE(?,embeddable),updated_at=? WHERE id=?',
         changes.archived === undefined ? null : Number(changes.archived),
         changes.ownerId ?? null,
         changes.title ?? null,
         changes.title === undefined ? null : normalizeSearchText(changes.title),
         changes.collection === undefined ? 0 : 1,
         changes.collection ?? null,
+        changes.project === undefined ? 0 : 1,
+        changes.project ?? null,
         changes.embeddable === undefined ? null : Number(changes.embeddable),
         now(),
         id,
       );
+      if (changes.topics !== undefined) {
+        sql.exec('DELETE FROM artifact_topics WHERE artifact_id=?', id);
+        for (const topic of changes.topics) sql.exec('INSERT OR IGNORE INTO artifact_topics (artifact_id,topic) VALUES (?,?)', id, topic);
+      }
       if (changes.ownerId) sql.exec('DELETE FROM grants WHERE artifact_id=?',id);
+    });
+  }
+  /** Atomically organize 1-100 artifacts in one transaction, enforcing manager access on every row. */
+  async organize(
+    actorId: string,
+    isAdmin: boolean,
+    req: { ids: string[]; collection?: string | null; project?: string | null; topics?: string[]; addTopics?: string[]; removeTopics?: string[] },
+  ): Promise<{ ok: true; updated: number; ids: string[] } | { ok: false; status: number; error: string }> {
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const ts = now();
+      const resolvedIds: string[] = [];
+      for (const rawKey of req.ids) {
+        const row = sql.exec<{ id: string; owner_id: string | null }>(
+          `SELECT id, owner_id FROM artifacts WHERE (id = ? OR slug = ?) AND ${LIVE} LIMIT 1`,
+          rawKey, rawKey, ts,
+        ).toArray()[0];
+        if (!row) return { ok: false as const, status: 404, error: `Artifact not found: ${rawKey}` };
+        const owner = row.owner_id ?? 'instance-owner';
+        if (!isAdmin && owner !== actorId) {
+          const hasGrant = sql.exec<{ permission: string }>(
+            'SELECT permission FROM grants WHERE artifact_id = ? AND user_id = ? LIMIT 1',
+            row.id, actorId,
+          ).toArray().length > 0;
+          if (!hasGrant) return { ok: false as const, status: 404, error: `Artifact not found: ${rawKey}` };
+          return { ok: false as const, status: 403, error: 'Artifact owner required to organize all selected artifacts' };
+        }
+        resolvedIds.push(row.id);
+      }
+      const uniqueIds = [...new Set(resolvedIds)];
+      // Pass 1: compute and validate all resulting topic sets before mutating any row.
+      const nextTopics = new Map<string, string[]>();
+      if (req.topics !== undefined) {
+        for (const id of uniqueIds) nextTopics.set(id, req.topics);
+      } else if ((req.addTopics && req.addTopics.length) || (req.removeTopics && req.removeTopics.length)) {
+        for (const id of uniqueIds) {
+          const current = new Set(
+            sql.exec<{ topic: string }>('SELECT topic FROM artifact_topics WHERE artifact_id=?', id).toArray().map(r => r.topic),
+          );
+          for (const t of req.removeTopics ?? []) current.delete(t);
+          for (const t of req.addTopics ?? []) current.add(t);
+          if (current.size > 12) {
+            return { ok: false as const, status: 400, error: 'An artifact may have at most 12 topics' };
+          }
+          nextTopics.set(id, [...current].sort());
+        }
+      }
+      // Pass 2: apply all updates atomically.
+      for (const id of uniqueIds) {
+        if (req.collection !== undefined || req.project !== undefined) {
+          sql.exec(
+            'UPDATE artifacts SET collection=CASE WHEN ? THEN ? ELSE collection END, project=CASE WHEN ? THEN ? ELSE project END, updated_at=? WHERE id=?',
+            req.collection === undefined ? 0 : 1,
+            req.collection ?? null,
+            req.project === undefined ? 0 : 1,
+            req.project ?? null,
+            ts,
+            id,
+          );
+        } else {
+          sql.exec('UPDATE artifacts SET updated_at=? WHERE id=?', ts, id);
+        }
+        const replacement = nextTopics.get(id);
+        if (replacement !== undefined) {
+          sql.exec('DELETE FROM artifact_topics WHERE artifact_id=?', id);
+          for (const topic of replacement) {
+            sql.exec('INSERT OR IGNORE INTO artifact_topics (artifact_id,topic) VALUES (?,?)', id, topic);
+          }
+        }
+      }
+      sql.exec(
+        'INSERT INTO activity (id,actor_id,action,artifact_id,artifact_title,created_at,target,details) VALUES (?,?,?,?,?,?,?,?)',
+        genId(), actorId, 'organize', uniqueIds.length === 1 ? uniqueIds[0]! : null,
+        uniqueIds.length === 1 ? (sql.exec<{ title: string }>('SELECT title FROM artifacts WHERE id=?', uniqueIds[0]!).toArray()[0]?.title ?? null) : `${uniqueIds.length} artifacts`,
+        ts, null,
+        JSON.stringify({
+          count: uniqueIds.length,
+          ...(req.collection !== undefined ? { collection: req.collection } : {}),
+          ...(req.project !== undefined ? { project: req.project } : {}),
+          ...(req.topics !== undefined ? { topics: req.topics } : {}),
+          ...(req.addTopics?.length ? { addTopics: req.addTopics } : {}),
+          ...(req.removeTopics?.length ? { removeTopics: req.removeTopics } : {}),
+        }),
+      );
+      return { ok: true as const, updated: uniqueIds.length, ids: uniqueIds };
     });
   }
   /**
@@ -913,7 +1047,7 @@ export class Registry extends DurableObject<Env> {
   async star(id: string, userId: string, starred: boolean): Promise<void> {
     this.ctx.storage.sql.exec(starred ? 'INSERT OR IGNORE INTO stars VALUES (?,?)' : 'DELETE FROM stars WHERE artifact_id=? AND user_id=?',id,userId);
   }
-  async library(user: Account | null, opts: { admin: boolean; view: string; q: string; ownerId: string; status: string; cursor: string; limit: number; page?: number; sort?: 'recent' | 'name' | 'expiry' | 'relevance'; expiry?: 'all' | 'soon'; collection?: string; artifactId?:string; artifactPermission?:'read' | 'comment' | 'write'; includeSharingSummary?:boolean }) {
+  async library(user: Account | null, opts: { admin: boolean; view: string; q: string; ownerId: string; status: string; cursor: string; limit: number; page?: number; sort?: 'recent' | 'name' | 'expiry' | 'relevance'; expiry?: 'all' | 'soon'; collection?: string; topics?: string[]; project?: string; artifactId?:string; artifactPermission?:'read' | 'comment' | 'write'; includeSharingSummary?:boolean }) {
     const principalId = user?.id ?? '';
     const instance = !user && !opts.artifactId;
     // The recycle bin lists binned pages only, and only to whoever may restore them.
@@ -946,17 +1080,45 @@ export class Registry extends DurableObject<Env> {
     if (opts.expiry === 'soon') { clauses.push('a.expires_at IS NOT NULL AND a.expires_at <= ?'); args.push(now() + 7 * 86400); }
     const joins = `FROM artifacts a LEFT JOIN search_state si ON si.artifact_id=a.id ${searchJoins} LEFT JOIN accounts u ON u.id=COALESCE(a.owner_id,'instance-owner') LEFT JOIN grants g ON g.artifact_id=a.id AND g.user_id=? LEFT JOIN stars s ON s.artifact_id=a.id AND s.user_id=?`;
     let collections: { name: string; count: number }[] | undefined;
+    let topics: { name: string; count: number }[] | undefined;
+    let projects: { name: string; count: number }[] | undefined;
     if (!bin && !opts.artifactId) {
-      const colClauses = clauses.filter(clause => clause !== queryClause);
-      const colArgs = [...args.slice(terms.length)];
-      if (opts.admin && opts.status !== 'all') { colClauses.push('a.archived=?'); colArgs.push(opts.status === 'archived' ? 1 : 0); }
-      colClauses.push("a.collection IS NOT NULL AND a.collection != ''");
+      const baseClauses = clauses.filter(clause => clause !== queryClause);
+      const baseArgs = [...args.slice(terms.length)];
+      if (opts.admin && opts.status !== 'all') { baseClauses.push('a.archived=?'); baseArgs.push(opts.status === 'archived' ? 1 : 0); }
+      const baseJoins = joins.replace(searchJoins, '');
       collections = this.ctx.storage.sql.exec<{ name: string; count: number }>(
-        `SELECT a.collection AS name, count(*) AS count ${joins.replace(searchJoins,'')} WHERE ${colClauses.join(' AND ')} GROUP BY a.collection ORDER BY a.collection COLLATE NOCASE ASC`,
-        ...colArgs,
+        `SELECT a.collection AS name, count(*) AS count ${baseJoins} WHERE ${[...baseClauses, "a.collection IS NOT NULL AND a.collection != ''"].join(' AND ')} GROUP BY a.collection ORDER BY a.collection COLLATE NOCASE ASC`,
+        ...baseArgs,
+      ).toArray();
+      topics = this.ctx.storage.sql.exec<{ name: string; count: number }>(
+        `SELECT at.topic AS name, count(DISTINCT a.id) AS count ${baseJoins} JOIN artifact_topics at ON at.artifact_id=a.id WHERE ${baseClauses.join(' AND ')} GROUP BY at.topic ORDER BY count DESC, at.topic ASC`,
+        ...baseArgs,
+      ).toArray();
+      const projClauses = [...baseClauses, "a.project IS NOT NULL AND a.project != ''"];
+      const projArgs = [...baseArgs];
+      if (!instance && user?.role !== 'owner') {
+        projClauses.push("COALESCE(a.owner_id,'instance-owner')=?");
+        projArgs.push(principalId);
+      }
+      projects = this.ctx.storage.sql.exec<{ name: string; count: number }>(
+        `SELECT a.project AS name, count(*) AS count ${baseJoins} WHERE ${projClauses.join(' AND ')} GROUP BY a.project ORDER BY a.project COLLATE NOCASE ASC`,
+        ...projArgs,
       ).toArray();
     }
     if (opts.collection) { clauses.push('a.collection=?'); args.push(opts.collection); }
+    for (const topic of opts.topics ?? []) {
+      clauses.push('EXISTS (SELECT 1 FROM artifact_topics at WHERE at.artifact_id=a.id AND at.topic=?)');
+      args.push(topic);
+    }
+    if (opts.project) {
+      clauses.push('a.project=?');
+      args.push(opts.project);
+      if (!instance && user?.role !== 'owner') {
+        clauses.push("COALESCE(a.owner_id,'instance-owner')=?");
+        args.push(principalId);
+      }
+    }
     // The inventory's status tabs show how many are active and archived under the other filters.
     let counts: { all: number; active: number; archived: number } | undefined;
     if (opts.admin) {
@@ -1022,6 +1184,7 @@ export class Registry extends DurableObject<Env> {
       for (const id of manageableIds) summaries.set(id,{activeCount:0,pendingCount:0,people:[]});
       for (const row of summariesPage) summaries.set(row.id,{activeCount:row.activeCount,pendingCount:row.pendingCount,people:JSON.parse(row.people) as string[]});
     }
+    const topicMap = this.topicsFor(rows.map(r => r.id));
     const artifacts = rows.map(r => {
       const flags = JSON.parse(r.matched) as number[];
       const matchedTerms = terms.filter((_,i) => flags[i]);
@@ -1030,7 +1193,7 @@ export class Registry extends DurableObject<Env> {
       const own = !!user && (r.owner_id ?? 'instance-owner') === principalId;
       const canManage = user?.role === 'owner' || own;
       return {
-        ...toEntry(r), searchIndex:{status:r.search_status ?? 'pending',version:r.search_version},
+        ...toEntry(r), topics: topicMap.get(r.id) ?? [], searchIndex:{status:r.search_status ?? 'pending',version:r.search_version},
         ...(summaries.has(r.id) ? {sharingSummary:summaries.get(r.id)!} : {}),
         ...(opts.q ? {search:{matchedTerms,totalTerms:terms.length,partial:matchedTerms.length < terms.length,snippet:searchSnippet(chunks,terms)}} : {}),
         ownerName:r.ownerName ?? 'Instance owner',
@@ -1039,7 +1202,7 @@ export class Registry extends DurableObject<Env> {
       };
     });
     const nextCursor = more && last ? JSON.stringify(byName ? ['name',last.title,last.id] : byExpiry ? ['expiry',last.expires_at,last.id] : byRelevance ? ['relevance',last.search_score,last.updated_at,last.id] : [last.updated_at,last.id]) : null;
-    return { artifacts,total,searchCoverage,...(counts ? {counts} : {}),...(collections ? {collections} : {}),nextCursor,...(page === undefined ? {} : {page,pageSize:opts.limit}) };
+    return { artifacts,total,searchCoverage,...(counts ? {counts} : {}),...(collections ? {collections} : {}),...(topics ? {topics} : {}),...(projects ? {projects} : {}),nextCursor,...(page === undefined ? {} : {page,pageSize:opts.limit}) };
   }
   async audit(userId: string, action: string, id: string | null = null, title: string | null = null, target: string | null = null, details: Record<string, unknown> | null = null): Promise<void> {
     this.ctx.storage.sql.exec('INSERT INTO activity (id,actor_id,action,artifact_id,artifact_title,created_at,target,details) VALUES (?,?,?,?,?,?,?,?)',genId(),userId,action,id,title,now(),target,details ? JSON.stringify(details) : null);
@@ -1086,7 +1249,7 @@ export class Registry extends DurableObject<Env> {
 }
 /** The audit actions each Activity filter shows. */
 export const ACTIVITY_KINDS: Record<string, string[]> = {
-  artifacts: ['publish','delete','delete_forever','bin_restore','purged','dormant','woke','wake_failed','dormancy_report','rotate-comment-link','rotate-clean-link','revoke-clean-link','create-short-link','revoke-short-link','expired','archive','restore','rename','transfer','sharing_change','expiration','collection','embeddable'],
+  artifacts: ['publish','delete','delete_forever','bin_restore','purged','dormant','woke','wake_failed','dormancy_report','rotate-comment-link','rotate-clean-link','revoke-clean-link','create-short-link','revoke-short-link','expired','archive','restore','rename','transfer','sharing_change','expiration','collection','topics','project','organize','embeddable'],
   people: ['invite','invite_withdrawn','account_disabled','account_active'],
   credentials: ['credential_create','credential_revoke'],
   'sign-ins': ['sign_in'],

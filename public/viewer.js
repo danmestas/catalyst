@@ -656,8 +656,8 @@ function renderChrome() {
   // Named viewers and editors see an account role; capability links manage by token.
   $('deleteBtn').hidden = !writer || (!link.token && !accountManage);
   $('uploadFilesBtn').hidden = $('uploadFolderBtn').hidden = !writer;
-  $('renameBtn').hidden = $('expirationBtn').hidden = $('archiveBtn').hidden = !accountManage;
-  $('renameBtn').disabled = $('expirationBtn').disabled = $('archiveBtn').disabled = !accountManage;
+  $('renameBtn').hidden = $('organizeBtn').hidden = $('expirationBtn').hidden = $('archiveBtn').hidden = !accountManage;
+  $('renameBtn').disabled = $('organizeBtn').disabled = $('expirationBtn').disabled = $('archiveBtn').disabled = !accountManage;
   $('archiveBtn').textContent = 'Archive';
   $('backLibrary').hidden = false;
   renderAuthority();
@@ -2548,6 +2548,7 @@ const manageUI = createManageController({
   renderChrome,
   renderShare: () => shareUI.renderShare(),
   loadLibrary: force => sidebarUI.loadLibrary(force),
+  loadCollection: force => sidebarUI.loadCollection(force),
   reload,
 });
 const { manageRequest, managePath } = manageUI;

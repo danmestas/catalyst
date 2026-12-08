@@ -154,10 +154,24 @@ export class Artifact {
   }
 
   /** A new check-in on top of `parent`, which must still be the tip. Returns { tip, parent }. */
-  async publish(parent, files, message, { title, user, icon, project } = {}) {
+  async publish(parent, files, message, { title, user, icon, project, collection, topics } = {}) {
     if (!validIcon(icon)) throw new TypeError('Invalid artifact icon');
     const stored = await withBlobs(files, `${this.base}/blobs`, this.auth);
-    return call(this.base, { method: 'PUT', auth: this.auth, body: { parent, files: encodeFiles(stored), message, title, user, icon, ...(project ? { project } : {}) } });
+    return call(this.base, {
+      method: 'PUT',
+      auth: this.auth,
+      body: {
+        parent,
+        files: encodeFiles(stored),
+        message,
+        title,
+        user,
+        icon,
+        ...(project ? { project } : {}),
+        ...(collection !== undefined ? { collection } : {}),
+        ...(topics !== undefined ? { topics } : {}),
+      },
+    });
   }
 
   remove({ forever = false } = {}) { return call(forever ? `${this.base}?forever=1` : this.base, { method: 'DELETE', auth: this.auth }); }
@@ -233,15 +247,30 @@ export class Artifact {
 }
 
 /** Owner calls, with the bearer token. */
-export async function createArtifact(origin, bearer, { title, slug, ttlSeconds, message, user, files, icon, cleanLink, project }) {
+export async function createArtifact(origin, bearer, { title, slug, ttlSeconds, message, user, files, icon, cleanLink, project, collection, topics }) {
   if (!validIcon(icon)) throw new TypeError('Invalid artifact icon');
   const stored = await withBlobs(files, `${origin}/api/blobs`, `Bearer ${bearer}`);
   return call(`${origin}/api/artifacts`, {
     method: 'POST', auth: `Bearer ${bearer}`,
-    body: { title, slug, ttlSeconds, message, user, icon, ...(cleanLink ? { cleanLink: true } : {}), ...(project ? { project } : {}), files: encodeFiles(stored) },
+    body: {
+      title, slug, ttlSeconds, message, user, icon,
+      ...(cleanLink ? { cleanLink: true } : {}),
+      ...(project ? { project } : {}),
+      ...(collection !== undefined && collection !== null ? { collection } : {}),
+      ...(topics !== undefined && topics.length ? { topics } : {}),
+      files: encodeFiles(stored),
+    },
   });
 }
 
-export function listArtifacts(origin, bearer) {
-  return call(`${origin}/api/artifacts`, { auth: `Bearer ${bearer}` });
+export function listArtifacts(origin, bearer, { collection, topics, project } = {}) {
+  const params = new URLSearchParams();
+  if (collection) params.set('collection', collection);
+  for (const topic of topics || []) params.append('topic', topic);
+  if (project) params.set('project', project);
+  return call(`${origin}/api/artifacts${params.size ? '?' + params : ''}`, { auth: `Bearer ${bearer}` });
+}
+
+export function organizeArtifacts(origin, bearer, payload) {
+  return call(`${origin}/api/artifacts/organize`, { method: 'POST', auth: `Bearer ${bearer}`, body: payload });
 }

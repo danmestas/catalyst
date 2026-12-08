@@ -41,9 +41,9 @@ relative `.woff2` files with `@font-face`; see **artifact-design**, Typography.
 Decide the artifact's lifespan explicitly before you create it, and pass `--ttl`
 on every publish. An omitted `--ttl` keeps the artifact, the same as `never`,
 but it is not a decision you made: name the lifespan anyway. The CLI also
-records the page's project from the folder's git origin (override with
-`--project owner/name`), which the publisher uses to tell quiet pages from live
-ones.
+records the page's repository from `zit remote` or the folder's git origin (override with
+`--project owner/name`), which the publisher uses for repository grouping and to tell quiet pages from live
+ones. Use `--collection "<name>"` for the primary project/initiative and repeatable `--topic <slug>` flags for cross-cutting topics.
 
 - **Transient work — a scratch draft, a short-lived proposal, a one-off signoff
   from one person — use `--ttl 24h`** (or an explicit duration the user asked
@@ -142,20 +142,24 @@ inputs should be absolute paths.
 
 ```bash
 node scripts/publish-html.mjs [publish] [options] <file.html | dir>
-node scripts/publish-html.mjs update <edit-url> <file.html | dir> [--message <text>] [--title <text>] [--notes <file>]
+node scripts/publish-html.mjs update <edit-url> <file.html | dir> [--message <text>] [--title <text>] [--notes <file>] [--collection <name>] [--topic <slug>]
 node scripts/publish-html.mjs update <url>/v/<id> <file.html | dir>   # no edit link: uses HTML_PUBLISHER_TOKEN (creator, editor or instance owner)
 node scripts/publish-html.mjs read <url> [--out <dir>]    # URL may end in @<check-in>
 node scripts/publish-html.mjs history <url>
-node scripts/publish-html.mjs list
+node scripts/publish-html.mjs list [--collection <name>] [--topic <slug>] [--project <owner/name>] [--json]
+node scripts/publish-html.mjs organize <url-or-id>... [--collection <name|none>] [--topic <slug>] [--add-topic <slug>] [--remove-topic <slug>] [--project <owner/name|none>] [--json]
 node scripts/publish-html.mjs search <query> [--artifact <capability-url>] [--limit 25] [--cursor <cursor>] [--json]
 node scripts/publish-html.mjs clean-link <edit-or-plain-url> [--json]
 node scripts/publish-html.mjs delete <edit-url> [--forever]   # to the recycle bin; --forever skips it
 node scripts/publish-html.mjs restore <url-or-id>            # out of the recycle bin (owner credential)
 node scripts/publish-html.mjs expire <artifact-url> <ttl|never>
 
-  --title <text>     Human-readable title (default: filename)
-  --icon <name>      Trusted topic icon (see the accepted names below)
-  --ttl <duration>   1h | 6h | 24h | 7d | 30d | never  (omitted: kept, like never; pass it every time)
+  --title <text>        Human-readable title (default: filename)
+  --icon <name>         Trusted topic icon (see the accepted names below)
+  --collection <name>   Primary collection (project/initiative, 1–60 chars)
+  --topic <slug>        Topic tag (repeatable, up to 12 lowercase slugs)
+  --project <owner/name> Repository key (auto-detected from zit remote or git origin)
+  --ttl <duration>      1h | 6h | 24h | 7d | 30d | never  (omitted: kept, like never; pass it every time)
   --slug <slug>      Optional vanity slug
   --message <text>   Check-in comment (default: "Publish <name>" / "Update <name>")
   --notes <file>     Ship the file as NOTES.md beside index.html; update without it keeps the old one

@@ -4,12 +4,13 @@
  */
 
 import { ConflictError, fragment, readFileList } from '../client.js';
+import { formatTopics, parseTopicInput } from '../organization.js';
 import { $, confirmDialog, dialogClose, localDateTimeValue, notice, shortId } from './dom.js';
 
 export function createManageController({
   getArt, getInfo, getShown, getLink, getEpoch, getAccountId, stillCurrent,
   shareAuthority, managementAuthorization, closePopovers, renderChrome, renderShare,
-  loadLibrary, reload,
+  loadLibrary, loadCollection, reload,
 }) {
   /** A same-origin cookie call. Never a capability Authorization header. */
   async function manageRequest(path, { method = 'GET', body, allowWrite = false } = {}) {
@@ -30,7 +31,8 @@ export function createManageController({
 
   const managePath = suffix => `/api/artifacts/${encodeURIComponent(getArt().id)}/${suffix}`;
 
-  for (const dialog of [$('renameDialog'), $('expirationDialog'), $('confirmDialog')]) {
+  for (const dialog of [$('renameDialog'), $('organizeDialog'), $('expirationDialog'), $('confirmDialog')]) {
+    if (!dialog) continue;
     dialog.addEventListener('click', e => { if (e.target === dialog) dialogClose(dialog); });
     for (const button of dialog.querySelectorAll('[data-close]')) button.addEventListener('click', () => dialogClose(dialog));
   }
@@ -66,6 +68,49 @@ export function createManageController({
       $('renameStatus').textContent = `Could not rename: ${err.message}`;
     } finally {
       submit.disabled = $('renameTitle').readOnly = false;
+    }
+  });
+
+  $('organizeBtn')?.addEventListener('click', () => {
+    closePopovers();
+    const info = getInfo();
+    $('organizeCollection').value = info.collection || '';
+    $('organizeTopics').value = formatTopics(info.topics);
+    $('organizeProject').value = info.project || '';
+    $('organizeStatus').textContent = '';
+    $('organizeDialog').showModal();
+    $('organizeCollection').focus();
+  });
+
+  $('organizeForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!shareAuthority().canManage) return;
+    const parsedTopics = parseTopicInput($('organizeTopics').value);
+    if ('error' in parsedTopics) { $('organizeStatus').textContent = parsedTopics.error; return; }
+    const collection = $('organizeCollection').value.trim() || null;
+    const project = $('organizeProject').value.trim() || null;
+    const submit = $('organizeForm').querySelector('[type=submit]');
+    submit.disabled = true;
+    $('organizeStatus').textContent = 'Saving…';
+    const epoch = getEpoch(), owner = getAccountId();
+    try {
+      await manageRequest(managePath('manage'), {
+        method: 'PATCH',
+        body: { collection, topics: parsedTopics.value, project },
+      });
+      if (!stillCurrent(epoch, owner)) return;
+      getInfo().collection = collection;
+      getInfo().topics = parsedTopics.value;
+      getInfo().project = project;
+      $('organizeStatus').textContent = 'Saved.';
+      loadCollection?.(true);
+      dialogClose($('organizeDialog'));
+      notice('Organization saved.');
+    } catch (err) {
+      if (!stillCurrent(epoch, owner)) return;
+      $('organizeStatus').textContent = `Could not save: ${err.message}`;
+    } finally {
+      submit.disabled = false;
     }
   });
 
