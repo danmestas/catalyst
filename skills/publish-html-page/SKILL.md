@@ -78,7 +78,7 @@ silently rewrite a deadline as a retroactive edit.
 
 ## Checkout and working directory
 
-This skill's commands run from the retained html-artifact-publisher checkout, not
+This skill's commands run from the retained Catalyst checkout, not
 from the skill directory. How to find that checkout depends on how the skill was
 installed, and the difference matters:
 
@@ -105,7 +105,7 @@ CHECKOUT=""
 if valid_checkout "$candidate"; then CHECKOUT="$candidate"; fi
 if [ -z "$CHECKOUT" ] && valid_checkout "${HTML_PUBLISHER_CHECKOUT:-}"; then CHECKOUT="$HTML_PUBLISHER_CHECKOUT"; fi
 if [ -z "$CHECKOUT" ]; then
-  echo "Cannot determine the html-artifact-publisher checkout." >&2
+  echo "Cannot determine the catalyst checkout." >&2
   echo "Install the skill as a symlink to the retained checkout, or set HTML_PUBLISHER_CHECKOUT to it." >&2
   exit 1
 fi
@@ -148,6 +148,7 @@ node scripts/publish-html.mjs read <url> [--out <dir>]    # URL may end in @<che
 node scripts/publish-html.mjs history <url>
 node scripts/publish-html.mjs list
 node scripts/publish-html.mjs search <query> [--artifact <capability-url>] [--limit 25] [--cursor <cursor>] [--json]
+node scripts/publish-html.mjs clean-link <edit-or-plain-url> [--json]
 node scripts/publish-html.mjs delete <edit-url> [--forever]   # to the recycle bin; --forever skips it
 node scripts/publish-html.mjs restore <url-or-id>            # out of the recycle bin (owner credential)
 node scripts/publish-html.mjs expire <artifact-url> <ttl|never>

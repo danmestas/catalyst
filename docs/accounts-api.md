@@ -1,6 +1,6 @@
 # Accounts and library API
 
-Reference for account sign-in, library queries and instance administration. Artifact contents, comments, attachments, public copies and Fossil sync are covered by the [HTTP API](../README.md#http-api).
+Reference for account sign-in, library queries and instance administration. Artifact contents, comments, attachments, public copies and Fossil sync are covered by the [HTTP API](http-api.md).
 
 ## Authentication and access
 
@@ -29,7 +29,7 @@ The sign-in UI generates a random 256-bit `challenge` (64 lowercase hexadecimal 
 
 The authentication cookie is HttpOnly, SameSite=Lax, path `/`, Secure on HTTPS, with a seven-day lifetime by default. An explicit boolean `rememberDevice:true` at confirmation selects 30 days in both the cookie and server-side session. A successful sign-in rotates any prior session cookie supplied by that browser. Cookies are host-scoped, not shared between unrelated hostnames. Sign-out, suspension and owner rotation continue to revoke sessions server-side. Login links use configured `APP_ORIGIN`; sender configuration uses `EMAIL_FROM` and the email binding. Known-account delivery/configuration failures return 503 rather than a false success.
 
-A signed-in session, remembered or not, can do everything its account allows until it expires or is signed out. HAP never asks a signed-in person to sign in again to confirm an action.
+A signed-in session, remembered or not, can do everything its account allows until it expires or is signed out. Catalyst never asks a signed-in person to sign in again to confirm an action.
 
 Changing `OWNER_EMAIL` preserves the owner ID and artifact ownership but revokes prior owner authentication, credentials and pending links. An address already used by a member is rejected rather than silently merged.
 

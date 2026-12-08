@@ -47,7 +47,7 @@ Some rough examples:
 
 **Tools (an agent can check these):**
 - Git, and Node.js 24 or newer (the version CI uses; the tests need it).
-- Go 1.27.3 and exactly TinyGo 0.43.0, to build the Fossil engine. See [Building the Fossil engine](../README.md#building-the-fossil-engine). If you deploy only through GitHub Actions, CI builds it for you and you can skip these.
+- Go 1.27.3 and exactly TinyGo 0.43.0, to build the Fossil engine. See [docs/developing.md](developing.md). If you deploy only through CI, CI builds it for you and you can skip these.
 
 ## Step by step
 
@@ -129,9 +129,9 @@ Sign-in links work once and for an hour. Requests are limited to 5 per address a
 
 To check public snapshots, open the test artifact as its owner, choose **Share → Publish**, and confirm that every file in the selected version will become public. Open the resulting public URL in a signed-out/private browser window. Check both the page and its local supporting files. Standalone JavaScript can work; external/CDN dependencies are blocked by the public CSP. Then unpublish it from **Published links** and check that its public URL and copied-file URLs return 404 while the private source and history still open.
 
-### 6. Automatic deploys from GitHub (optional)
+### 6. Automatic deploys from CI (optional)
 
-Fork the repository. With Doppler: create a Doppler **service token** for the `prd` config and add it to your fork as the GitHub Actions secret `DOPPLER_TOKEN` (`gh secret set DOPPLER_TOKEN`). From then on, every merge to `main` runs the tests, builds the engine, deploys the build that passed and checks `/healthz`. Until the secret exists, merges skip the deploy with a warning.
+On Zeitforge (or any CI running `ci/deploy.yml`), create a Doppler **service token** for the `prd` config and store it as `DOPPLER_TOKEN` in the `production` CI environment restricted to `trunk`. Every landing to `trunk` runs the tests, builds the engine, deploys both Workers, and checks `/healthz`.
 
 Without Doppler, store the same variables as CI secrets instead and update the deploy step in `ci/deploy.yml` to pass them as `env:` and run `sh scripts/deploy.sh`.
 
@@ -186,7 +186,7 @@ The instance owner can choose **Clean up unpublished files** (`POST /api/publica
 
 ## Day to day
 
-- **Updating.** Pull the latest code and deploy again, or merge to `main` if you set up step 6. Storage changes only ever add tables and columns, so your data carries over.
+- **Updating.** Pull the latest code and deploy again, or land to `trunk` if you set up step 6. Storage changes only ever add tables and columns, so your data carries over.
 - **Backups.** Each artifact is a Fossil repository: `fossil clone` it with its clone URL. Images and large files are in R2 and are not in the clone; `node scripts/publish-html.mjs read <url> --out <dir>` writes a version with the real files.
 - **Removing everything.** Unpublish public snapshots first if you need their links revoked while the service still runs. Delete both Workers with `npx wrangler delete` and `npx wrangler delete --config wrangler.public.jsonc`, then `npx wrangler r2 bucket delete html-artifact-publisher-blobs` (the bucket must be empty first). Then delete the API token. Deleting only the signed-in app does not remove the public Worker or its copied files.
 

@@ -1,6 +1,6 @@
 # Self-hosting on workerd (celld lineage)
 
-This guide covers running `html-artifact-publisher` and `artifact-pages` on a self-hosted `workerd` cluster instead of Cloudflare's hosted Workers platform. For a Cloudflare-hosted deployment, see [self-hosting.md](self-hosting.md).
+This guide covers running Catalyst (`html-artifact-publisher` Worker and `artifact-pages`) on a self-hosted `workerd` cluster instead of Cloudflare's hosted Workers platform. For a Cloudflare-hosted deployment, see [self-hosting.md](self-hosting.md).
 
 ## Architecture mapping
 

@@ -7,7 +7,7 @@ is the agent-facing summary; the full instructions live in the repository.
 ## Setup
 
 - Human setup page: /agent-setup.html
-- Canonical repository: https://zeitforge.app/r/dmestas/catalyst
+- Canonical repository: https://zeitforge.app/r/craft-design-group/catalyst
 - Source mirror (Git): https://github.com/danmestas/catalyst
 - Downloadable source bundle (skills, CLI, shared assets — not an installer):
   https://github.com/danmestas/catalyst/archive/refs/heads/main.zip
@@ -246,8 +246,8 @@ through the API instead:
 - As a person the page is shared with (a link with no `#` part, or anything in their
   library): the person creates a **read-only** personal API credential in the library
   (account menu → API credentials → Access: Read only) and gives it to the agent, for
-  example as `HAP_TOKEN`. Then:
-  `curl -fsS -H "Authorization: Bearer $HAP_TOKEN" https://<host>/api/artifacts/<id>/files/index.html`
+  example as `CATALYST_TOKEN`. Then:
+  `curl -fsS -H "Authorization: Bearer $CATALYST_TOKEN" https://<host>/api/artifacts/<id>/files/index.html`
   `GET /api/library` with the same header lists what the account can see. A read-only
   credential reads everything its account can and is refused (403,
   `read_only_credential`) on any write.

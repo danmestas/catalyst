@@ -6,7 +6,7 @@ description: Load when someone wants their own copy of this HTML artifact publis
 # Set up your own publisher
 
 The full procedure is `docs/self-hosting.md` in the Catalyst repository
-(canonical: https://zeitforge.app/r/dmestas/catalyst, Git mirror: https://github.com/danmestas/catalyst). Clone the repository, read that file,
+(canonical: https://zeitforge.app/r/craft-design-group/catalyst, Git mirror: https://github.com/danmestas/catalyst). Clone the repository, read that file,
 and follow it in order. In short:
 
 1. **Cost first.** It needs Cloudflare's Workers Paid plan ($5 a month), which covers most
