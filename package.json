@@ -16,7 +16,10 @@
     "check:previews": "node scripts/build-topic-previews.mjs --check",
     "types": "wrangler types --env-file .dev.vars.example",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "test:unit": "node --test --test-concurrency=4 test/unit/*.test.mjs",
+    "test:e2e": "node --test --test-concurrency=2 test/e2e/*.test.mjs",
+    "test:browser": "node --test --test-concurrency=1 test/browser/rendered-copy-browser.mjs test/browser/rendered-copy-scope-browser.mjs test/browser/viewer-toolbar-browser.mjs test/browser/compact-library-browser.mjs test/browser/clean-link-browser.mjs",
     "test:go": "cd fossil && go vet ./... && go test ./...",
     "deploy:prod": "doppler run --project html-artifact-publisher --config prd -- sh scripts/deploy.sh"
   },

@@ -12,6 +12,10 @@ jobs:
       RENDERED_COPY_BROWSER_QA: "1"
       LIBRARY_TABLE_BROWSER_QA: "1"
       AGENT_BROWSER_EXECUTABLE_PATH: "/usr/bin/google-chrome"
+      NPM_CONFIG_CACHE: "/home/qcat1/.cache/npm"
+      GOCACHE: "/home/qcat1/.cache/go-build"
+      GOMODCACHE: "/home/qcat1/.cache/go-mod"
+      XDG_CACHE_HOME: "/home/qcat1/.cache"
     steps:
       - run: npm ci
       - run: npm run types
@@ -19,11 +23,16 @@ jobs:
       - run: npm run test:go
       - run: npm run build:wasm
       - run: npm test
-      - run: npm exec --yes --package=agent-browser@0.39.4 -- node --test --test-concurrency=1 test/rendered-copy-browser.mjs test/rendered-copy-scope-browser.mjs test/viewer-toolbar-browser.mjs test/compact-library-browser.mjs test/clean-link-browser.mjs
+      - run: npm exec --yes --package=agent-browser@0.39.4 -- npm run test:browser
   deploy:
     needs: [check]
     environment: production
     timeout-minutes: 15
+    env:
+      NPM_CONFIG_CACHE: "/home/qcat1/.cache/npm"
+      GOCACHE: "/home/qcat1/.cache/go-build"
+      GOMODCACHE: "/home/qcat1/.cache/go-mod"
+      XDG_CACHE_HOME: "/home/qcat1/.cache"
     steps:
       - run: npm ci
       - run: npm run build:wasm
