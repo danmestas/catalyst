@@ -93,7 +93,7 @@ async function sendLogin(req: Request, env: Env, user: Account, returnTo = '/', 
   if (testMail(req,env)) return json({ ok:true,loginUrl,...(code ? { loginCode:code } : {}) });
   try {
     const alternative = code ? `\n\nOr enter this code in the browser where you requested it: ${code}\nThe code works for ${LOGIN_CODE_TTL/60} minutes, with at most five attempts.` : '';
-    await sendMail(env,{ from:env.EMAIL_FROM,to:user.email,subject:target.startsWith('/v/') ? 'Sign in to open your artifact' : 'Sign in to your artifact library',text:`Use this one-time link within ${LOGIN_TTL/60} minutes:\n${loginUrl}${alternative}\n\nIf you did not request this, ignore this message.` });
+    await sendMail(env,{ from:env.EMAIL_FROM,to:user.email,subject:target.startsWith('/v/') ? 'Sign in to open your artifact on Catalyst' : 'Sign in to Catalyst',text:`Use this one-time link within ${LOGIN_TTL/60} minutes:\n${loginUrl}${alternative}\n\nIf you did not request this, ignore this message.` });
   } catch {
     // Invalidate a failed delivery; do not reveal provider errors or tokens.
     await registry(env).discardLogin(hash);

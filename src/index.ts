@@ -1143,7 +1143,7 @@ async function handleViewer(req: Request, env: Env, assetPath = '/viewer', prefi
   const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
   const metadata = [
     ['property', 'og:type', 'website'],
-    ...(!clean ? [['property', 'og:site_name', 'Artifacts']] : []),
+    ...(!clean ? [['property', 'og:site_name', 'Catalyst']] : []),
     ['property', 'og:title', title],
     ['property', 'og:description', clean ? 'A shared page.' : 'An artifact shared with you.'],
     ['property', 'og:url', canonical],

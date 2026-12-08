@@ -96,7 +96,7 @@ export async function signinBrowserQA({ base, api, owner, artifact, output, clea
     // ── Library: code sign-in ──────────────────────────────────────────────
     await run('open', base + '/login?returnTo=' + encodeURIComponent('/?view=starred&q=release'));
     await waitFn('!document.getElementById("login").hidden', 'login visible');
-    assert.equal(await evaluate('document.getElementById("login-title").textContent'), 'Sign in to Artifacts');
+    assert.equal(await evaluate('document.getElementById("login-title").textContent'), 'Sign in to Catalyst');
     await recordLogin();
     await run('fill', '#login-email', email);
     await run('click', '#login-submit');
