@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/icon-192.png" width="128" height="128" alt="Catalyst">
+</p>
+
 # Catalyst
 
 A Cloudflare Worker that publishes HTML pages as private, versioned links (formerly `html-artifact-publisher`). Every artifact is a [Fossil](https://fossil-scm.org) repository held by its own SQLite-backed Durable Object: each publish or update is a check-in, a page can have several files, pages can save their own edits and data, and the whole artifact can be cloned with `fossil clone`.
