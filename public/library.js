@@ -333,7 +333,7 @@ function showLogin() {
   $('sent-panel').hidden = step !== 'sent';
   $('verify-panel').hidden = step !== 'verify';
   $('login-explain').hidden = !form;
-  $('login-title').textContent = step === 'verify' ? 'Finish signing in' : step === 'sent' ? 'Check your inbox' : step === 'expired' ? 'This link has expired' : 'Sign in to Artifacts';
+  $('login-title').textContent = step === 'verify' ? 'Finish signing in' : step === 'sent' ? 'Check your inbox' : step === 'expired' ? 'This link has expired' : 'Sign in to Catalyst';
   $('login-description').textContent = step === 'verify' ? `You opened a one-time sign-in link for ${location.host}.`
     : step === 'expired' ? `Sign-in links work once and for ${LOGIN_MINUTES} minutes. Ask for a new one below.`
     : loginReturnIsArtifact ? 'Sign in to continue to this artifact. We’ll email you a one-time link or an 8-digit code. No password.'
@@ -1110,7 +1110,7 @@ async function loadPage(options = {}) {
   let pageLoadSucceeded = false;
   $('page-title').textContent = VIEWS[view][0];
   $('page-description').textContent = VIEWS[view][1];
-  document.title = `${VIEWS[view][0]} · Artifacts`;
+  document.title = `${VIEWS[view][0]} · Catalyst`;
   // Scope is a filter on the library, so All/Mine/Shared all mark "Library".
   const currentView = LIBRARY_NAV_VIEWS.includes(view) && view !== 'starred' && view !== 'archived' && view !== 'bin' ? 'all' : view;
   document.querySelectorAll('.sidebar [data-view]').forEach(b => {

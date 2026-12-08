@@ -614,7 +614,7 @@ async function render() {
     sendPins();
   };
   frame.src = frameUrl;
-  document.title = doc.title || info.title || 'Artifact';
+  document.title = doc.title || info.title || 'Catalyst';
   renderChrome();
 }
 
