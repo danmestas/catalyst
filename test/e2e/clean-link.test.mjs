@@ -276,7 +276,11 @@ test('CLI supports --clean-link on publish, preserves cleanUrl on update, reads 
 
 test('clean shell and viewer scripts enforce chromeless isolation contracts', () => {
   const cleanJs = readFileSync(new URL('../../public/clean.js', import.meta.url), 'utf8');
-  const viewerJs = readFileSync(new URL('../../public/viewer.js', import.meta.url), 'utf8');
+  const viewerJs = [
+    readFileSync(new URL('../../public/viewer.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../public/viewer/share.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../public/viewer/export.js', import.meta.url), 'utf8'),
+  ].join('\n');
 
   assert.match(cleanJs, /info\.role !== 'clean'/, 'clean.js refuses non-clean tokens');
   assert.match(cleanJs, /\^\[0-9a-f\]\{64\}\$/, 'clean.js rejects @<checkin> pins');
