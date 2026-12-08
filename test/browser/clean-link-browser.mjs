@@ -466,6 +466,58 @@ test('links from one artifact to another work in same tab, new unsandboxed tab, 
     await run('wait', '#frame[src^="blob:"]');
     assert.equal(await evaluate('document.getElementById("title").textContent'), 'Target Artifact B');
     assert.equal(await frameHeading(), 'DESTINATION-ARTIFACT-B');
+
+    // 6. Relative links between HTML files in one multi-page artifact navigate via ?page=<path> in /v/ and /c/.
+    const b64 = s => Buffer.from(s).toString('base64');
+    const mpRes = await fetch(`${app.base}/api/artifacts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${app.owner}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Multi-page Guide',
+        cleanLink: true,
+        files: {
+          'index.html': b64('<!doctype html><html><head><title>Guide Home</title></head><body><h1>MULTI-HOME</h1><a id="toDetail" href="features/detail.html#specs">Details</a></body></html>'),
+          'features/detail.html': b64('<!doctype html><html><head><title>Feature Detail</title></head><body><h1>MULTI-DETAIL</h1><div style="height:1200px"></div><h2 id="specs">SPECS-ANCHOR</h2><a id="toSibling" href="./sibling.html">Sibling</a><a id="backHome" href="../index.html">Home</a></body></html>'),
+          'features/sibling.html': b64('<!doctype html><html><head><title>Feature Sibling</title></head><body><h1>MULTI-SIBLING</h1><a id="backHome2" href="../index.html">Home</a></body></html>'),
+        },
+      }),
+    });
+    const mpBody = await mpRes.text();
+    assert.equal(mpRes.status, 201, mpBody);
+    const mp = JSON.parse(mpBody);
+
+    // Full viewer (/v/): index -> features/detail.html#specs -> ./sibling.html -> browser back -> ../index.html -> direct reload on ?page=
+    await run('open', mp.viewerUrl);
+    await run('wait', '#frame[src^="blob:"]');
+    assert.equal(await frameHeading(), 'MULTI-HOME');
+    await clickInFrame('#toDetail');
+    await run('wait', '--fn', `new URLSearchParams(location.search).get("page") === "features/detail.html"`);
+    await run('wait', '#frame[src^="blob:"]');
+    assert.equal(await frameHeading(), 'MULTI-DETAIL');
+    assert.equal(await evaluate('location.hash'), new URL(mp.viewerUrl).hash, 'capability hash preserved on page navigation');
+    await clickInFrame('#toSibling');
+    await run('wait', '--fn', `new URLSearchParams(location.search).get("page") === "features/sibling.html"`);
+    await run('wait', '#frame[src^="blob:"]');
+    assert.equal(await frameHeading(), 'MULTI-SIBLING');
+    await clickInFrame('#backHome2');
+    await run('wait', '--fn', `!new URLSearchParams(location.search).has("page")`);
+    await run('wait', '#frame[src^="blob:"]');
+    assert.equal(await frameHeading(), 'MULTI-HOME');
+
+    // Direct load of ?page=features/detail.html preserves deep link on reload
+    const deepUrl = `${app.base}/v/${mp.id}?page=features%2Fdetail.html${new URL(mp.viewerUrl).hash}`;
+    await run('open', deepUrl);
+    await run('wait', '#frame[src^="blob:"]');
+    assert.equal(await frameHeading(), 'MULTI-DETAIL');
+
+    // Clean shell (/c/): relative multi-page links work without chrome
+    await run('open', mp.cleanUrl);
+    await run('wait', '#frame[style*="display: block"]');
+    assert.equal(await frameHeading(), 'MULTI-HOME');
+    await clickInFrame('#toDetail');
+    await run('wait', '--fn', `new URLSearchParams(location.search).get("page") === "features/detail.html"`);
+    await run('wait', '#frame[style*="display: block"]');
+    assert.equal(await frameHeading(), 'MULTI-DETAIL');
   } finally {
     try { await run('close'); } catch { /* preserve original failure */ }
     app?.stop();

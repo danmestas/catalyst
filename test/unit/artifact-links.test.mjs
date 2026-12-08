@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { artifactNavigationTarget, isArtifactPath, rewriteArtifactLinks } from '../../public/artifact-links.js';
+import { artifactNavigationTarget, artifactPageTarget, isArtifactPath, pageUrlWith, rewriteArtifactLinks } from '../../public/artifact-links.js';
 
 const ORIGIN = 'https://artifacts.craftdesign.group';
 
@@ -76,4 +76,41 @@ test('rewriteArtifactLinks normalizes root-relative artifact hrefs and opens off
   assert.deepEqual(links[7].attrs(), { href: '#section-2' });
   assert.deepEqual(links[8].attrs(), { href: 'page2.html' });
   assert.deepEqual(links[9].attrs(), { href: 'mailto:dan@example.com' });
+});
+
+test('artifactPageTarget resolves relative multi-page HTML links and preserves hash fragments', () => {
+  const pages = ['index.html', 'about.html', 'features/detail.html', 'features/other.html'];
+  assert.deepEqual(artifactPageTarget('features/detail.html#specs', 'index.html', pages), { page: 'features/detail.html', hash: '#specs' });
+  assert.deepEqual(artifactPageTarget('./other.html', 'features/detail.html', pages), { page: 'features/other.html', hash: '' });
+  assert.deepEqual(artifactPageTarget('../index.html#top', 'features/detail.html', pages), { page: 'index.html', hash: '#top' });
+  assert.deepEqual(artifactPageTarget('about.html?x=1#bio', 'index.html', pages), { page: 'about.html', hash: '#bio' });
+
+  for (const rejected of [
+    '',
+    '#local-only',
+    'missing.html',
+    'styles.css',
+    '/v/other-artifact',
+    'https://example.com/about.html',
+    'javascript:alert(1)',
+    'mailto:dan@example.com',
+  ]) {
+    assert.equal(artifactPageTarget(rejected, 'index.html', pages), null, `must ignore: ${rejected}`);
+  }
+});
+
+test('pageUrlWith sets or clears ?page while preserving capability token and version fragment', () => {
+  const tok = 'a'.repeat(64);
+  assert.equal(
+    pageUrlWith(`${ORIGIN}/v/doc1#${tok}@abc1234`, 'features/detail.html', 'index.html'),
+    `/v/doc1?page=features%2Fdetail.html#${tok}@abc1234`,
+  );
+  assert.equal(
+    pageUrlWith(`${ORIGIN}/v/doc1?page=features%2Fdetail.html#${tok}@abc1234`, 'index.html', 'index.html'),
+    `/v/doc1#${tok}@abc1234`,
+  );
+  assert.equal(
+    pageUrlWith(`${ORIGIN}/c/doc1#${tok}`, 'about.html', 'index.html'),
+    `/c/doc1?page=about.html#${tok}`,
+  );
 });

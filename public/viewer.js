@@ -16,8 +16,8 @@ import { pagePins } from './page-pins.js';
 import { pageAppearance } from './page-appearance.js';
 import { backdropColor, pageBackdrop, chooseCanvas } from './backdrop.js';
 import { COPY_MAX_BYTES, COPY_PRINT_CSS, pageRenderedCopy, prepareRenderedCopy, printRenderedCopy } from './rendered-copy.js';
-import { artifactNavigationTarget, pageArtifactLinks } from './artifact-links.js';
-import { buildSandboxDocument, fetchTextBlobs as fetchBundleTextBlobs, selectEntry } from './sandbox-doc.js';
+import { artifactNavigationTarget, pageArtifactLinks, pageUrlWith } from './artifact-links.js';
+import { buildSandboxDocument, fetchTextBlobs as fetchBundleTextBlobs, htmlPagesOf, selectEntry } from './sandbox-doc.js';
 import { safeReturnTo, signinUrl, threadRef } from './auth-return.js';
 import { createDraftStore } from './comment-drafts.js';
 
@@ -503,11 +503,25 @@ const RUNTIME = `(function(){
 (${pagePins})(${findQuotes}, ${anchorFor}, ${encodePointAnchor}, ${decodePointAnchor}, ${pageContext});
 (${pageBackdrop})(${chooseCanvas}, ${backdropColor});`;
 
+let currentPage = new URLSearchParams(location.search).get('page') || '';
+let pendingPageHash = '';
+
 async function render() {
   const run = ++renders;
   cancelRenderedCopies();
-  const entry = selectEntry(Object.keys(shown.files));
+  const names = Object.keys(shown.files);
+  const htmlPages = htmlPagesOf(names);
+  const defaultEntry = selectEntry(names);
+  const entry = selectEntry(names, currentPage);
   if (!entry) throw new Error('this version has no .html file to show');
+  if (currentPage && currentPage !== entry) {
+    currentPage = entry;
+    history.replaceState(history.state, '', pageUrlWith(location.href, entry, defaultEntry));
+  } else {
+    currentPage = entry;
+  }
+  const initialHash = pendingPageHash;
+  pendingPageHash = '';
 
   // Carry the choice into the sandbox before paint, retaining the author's
   // original root theme so System can restore it without changing saved files.
@@ -519,7 +533,7 @@ async function render() {
     origin: location.origin,
     nonce: NONCE,
     printCss: COPY_PRINT_CSS,
-    injectedScript: `(${pageAppearance})(${JSON.stringify(preference)});\n(${pageRenderedCopy})(${run});\n(${pageArtifactLinks})(${JSON.stringify(location.origin)}, ${run});\n${RUNTIME}`,
+    injectedScript: `(${pageAppearance})(${JSON.stringify(preference)});\n(${pageRenderedCopy})(${run});\n(${pageArtifactLinks})(${JSON.stringify(location.origin)}, ${run}, ${JSON.stringify(entry)}, ${JSON.stringify(htmlPages)}, ${JSON.stringify(initialHash)});\n${RUNTIME}`,
     isStale: () => run !== renders,
   });
   if (!built) return;
@@ -3703,6 +3717,17 @@ addEventListener('message', event => {
     if (!target) return;
     if (hasUnsavedWork() && !confirm('Leave this artifact? Unsaved comment drafts and open forms will be lost.')) return;
     location.assign(target);
+  } else if (d?.__artifactPage === 1 && event.source === $('frame').contentWindow && d.render === renders
+    && navigator.userActivation.isActive && !placing && shown) {
+    const names = Object.keys(shown.files);
+    const htmlPages = htmlPagesOf(names);
+    if (typeof d.page !== 'string' || !htmlPages.includes(d.page)) return;
+    if (hasUnsavedWork() && !confirm('Leave this page? Unsaved comment drafts and open forms will be lost.')) return;
+    const defaultEntry = selectEntry(names);
+    currentPage = d.page;
+    pendingPageHash = typeof d.hash === 'string' && d.hash.startsWith('#') ? d.hash : '';
+    history.pushState({ page: currentPage }, '', pageUrlWith(location.href, currentPage, defaultEntry));
+    render().catch(e => notice(e.message));
   }
 });
 function confirmRenderedCopy(action) {
@@ -4045,6 +4070,16 @@ async function openLinkedThread() {
   setTimeout(reveal, 400);
 }
 
+addEventListener('popstate', () => {
+  if (!shown) return;
+  const next = new URLSearchParams(location.search).get('page') || '';
+  const target = selectEntry(Object.keys(shown.files), next);
+  if (target && target !== currentPage) {
+    currentPage = target;
+    pendingPageHash = '';
+    render().catch(e => notice(e.message));
+  }
+});
 addEventListener('hashchange', () => {
   try {
     const next = viewerFragment(location.hash);
