@@ -5,8 +5,8 @@
 import { Artifact } from './client.js';
 import { setArtifactFavicon, resolveIcon } from './icons.js';
 import { COPY_MAX_BYTES, COPY_PRINT_CSS, pageRenderedCopy, prepareRenderedCopy, printRenderedCopy } from './rendered-copy.js';
-import { artifactNavigationTarget, pageArtifactLinks } from './artifact-links.js';
-import { buildSandboxDocument, fetchTextBlobs, selectEntry } from './sandbox-doc.js';
+import { artifactNavigationTarget, pageArtifactLinks, pageUrlWith } from './artifact-links.js';
+import { buildSandboxDocument, fetchTextBlobs, htmlPagesOf, selectEntry } from './sandbox-doc.js';
 
 const $ = id => document.getElementById(id);
 const NONCE = document.querySelector('meta[name="artifact-nonce"]')?.content ?? '';
@@ -15,7 +15,11 @@ const enc = new TextEncoder();
 let frameUrl = '';
 let frameReady = false;
 let shown = null;
+let infoDoc = null;
 let currentToken = '';
+let currentPage = new URLSearchParams(location.search).get('page') || '';
+let pendingPageHash = '';
+let renders = 0;
 let printBusy = false;
 const pendingPrint = new Map();
 
@@ -34,14 +38,14 @@ function captureForPrint() {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pendingPrint.delete(request); reject(new Error('Print capture timed out')); }, 15000);
     pendingPrint.set(request, { resolve, reject, timer });
-    frame.contentWindow.postMessage({ __artifactRenderedCopy: 1, render: 1, request }, '*');
+    frame.contentWindow.postMessage({ __artifactRenderedCopy: 1, render: renders, request }, '*');
   });
 }
 
 addEventListener('message', event => {
   const d = event.data;
   if (event.source !== $('frame')?.contentWindow || !d) return;
-  if (d.__artifactRenderedCopy === 1 && d.render === 1) {
+  if (d.__artifactRenderedCopy === 1 && d.render === renders) {
     const req = pendingPrint.get(d.request);
     if (!req) return;
     pendingPrint.delete(d.request);
@@ -52,9 +56,9 @@ addEventListener('message', event => {
       return;
     }
     req.resolve(d.html);
-  } else if (d.__artifactCopyShortcut === 1 && d.render === 1 && d.action === 'print' && navigator.userActivation.isActive) {
+  } else if (d.__artifactCopyShortcut === 1 && d.render === renders && d.action === 'print' && navigator.userActivation.isActive) {
     printDocument();
-  } else if (d.__artifactNavigate === 1 && d.render === 1 && navigator.userActivation.isActive) {
+  } else if (d.__artifactNavigate === 1 && d.render === renders && navigator.userActivation.isActive) {
     const target = artifactNavigationTarget(d.href, location.origin);
     if (!target) return;
     if (window.self !== window.top && new URL(target).pathname.startsWith('/v/')) {
@@ -62,6 +66,15 @@ addEventListener('message', event => {
       return;
     }
     location.assign(target);
+  } else if (d.__artifactPage === 1 && d.render === renders && navigator.userActivation.isActive && shown && infoDoc) {
+    const names = Object.keys(shown.files);
+    const htmlPages = htmlPagesOf(names);
+    if (typeof d.page !== 'string' || !htmlPages.includes(d.page)) return;
+    const defaultEntry = selectEntry(names);
+    currentPage = d.page;
+    pendingPageHash = typeof d.hash === 'string' && d.hash.startsWith('#') ? d.hash : '';
+    history.pushState({ page: currentPage }, '', pageUrlWith(location.href, currentPage, defaultEntry));
+    render(infoDoc, shown).catch(() => fail());
   }
 });
 
@@ -88,8 +101,20 @@ addEventListener('keydown', event => {
 }, true);
 
 async function render(info, bundle) {
-  const entry = selectEntry(Object.keys(bundle.files));
+  const run = ++renders;
+  const names = Object.keys(bundle.files);
+  const htmlPages = htmlPagesOf(names);
+  const defaultEntry = selectEntry(names);
+  const entry = selectEntry(names, currentPage);
   if (!entry) throw new Error('This page is unavailable.');
+  if (currentPage && currentPage !== entry) {
+    currentPage = entry;
+    history.replaceState(history.state, '', pageUrlWith(location.href, entry, defaultEntry));
+  } else {
+    currentPage = entry;
+  }
+  const initialHash = pendingPageHash;
+  pendingPageHash = '';
 
   const built = await buildSandboxDocument({
     bundle,
@@ -97,7 +122,8 @@ async function render(info, bundle) {
     origin: location.origin,
     nonce: NONCE,
     printCss: COPY_PRINT_CSS,
-    injectedScript: `(${pageRenderedCopy})(1, false);\n(${pageArtifactLinks})(${JSON.stringify(location.origin)}, 1);`,
+    injectedScript: `(${pageRenderedCopy})(${run}, false);\n(${pageArtifactLinks})(${JSON.stringify(location.origin)}, ${run}, ${JSON.stringify(entry)}, ${JSON.stringify(htmlPages)}, ${JSON.stringify(initialHash)});`,
+    isStale: () => run !== renders,
   });
   if (!built) return;
 
@@ -125,6 +151,7 @@ async function main() {
     const info = await art.info();
     // Reject non-clean tokens on /c/: only the server-enforced clean capability renders here.
     if (info.role !== 'clean') return fail();
+    infoDoc = info;
     setArtifactFavicon(resolveIcon(info.icon, info.title));
     const bundle = await art.bundle();
     await fetchTextBlobs(art, bundle);
@@ -135,5 +162,15 @@ async function main() {
   }
 }
 
+addEventListener('popstate', () => {
+  if (!shown || !infoDoc) return;
+  const next = new URLSearchParams(location.search).get('page') || '';
+  const target = selectEntry(Object.keys(shown.files), next);
+  if (target && target !== currentPage) {
+    currentPage = target;
+    pendingPageHash = '';
+    render(infoDoc, shown).catch(() => fail());
+  }
+});
 addEventListener('hashchange', () => location.reload());
 main();
