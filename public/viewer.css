@@ -292,6 +292,9 @@ details.more-links summary::-webkit-details-marker { display: none; }
 details.more-links summary svg { transition: transform 0.14s ease; flex: none; }
 details.more-links[open] summary svg { transform: rotate(90deg); }
 details.more-links summary:hover { color: var(--ink); }
+.short-link-box { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.short-link-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.short-link-row input { flex: 1 1 160px; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }
 .more-links-body { margin-top: 4px; }
 
 /* ── Sidebar and workbench ────────────────────────────────────────────── */

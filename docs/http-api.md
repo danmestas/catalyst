@@ -23,6 +23,7 @@ Unknown and forbidden private artifact requests return `404`. Public snapshots o
 | `GET /healthz` | Public | `{status:"ok", ts}` health probe |
 | `GET /v/:id` | Public shell | Viewer HTML with per-response CSP nonce and title/icon Open Graph metadata |
 | `GET /c/:id` | Public shell | Chromeless clean-link shell (no app chrome, history, or discussion) |
+| `GET /s/:code` | Public redirect | `302 Found` redirect to `/v/:id#<readToken>` or `/c/:id#<cleanToken>` with `Cache-Control: no-store` and `Referrer-Policy: no-referrer` (`404` when revoked, expired, or binned) |
 | `GET /p/:id` | Account / owner | Private static HTML preview for library cards |
 | `GET /studio/*` | Optional | Same-origin proxy to `STUDIO_ORIGIN` (Pikchr Studio) when configured |
 | `POST /api/artifacts` | Owner / account | Create `{title, files: {path: base64}, slug?, ttlSeconds?, message?, icon?, project?, collection?, cleanLink?}` -> `201 {id, tip, viewerUrl, editUrl, commentUrl, cleanUrl?, cloneUrl, expiresAt}` |
@@ -43,6 +44,9 @@ Unknown and forbidden private artifact requests return `404`. Public snapshots o
 |---|---|---|
 | `POST /api/artifacts/:id/clean-link` | Owner / instance owner / write | Create or rotate the `/c/:id#<token>` clean read link |
 | `DELETE /api/artifacts/:id/clean-link` | Owner / instance owner / write | Revoke the clean read link |
+| `GET /api/artifacts/:id/short-links` | Owner / instance owner | Active revocable short link URLs for Read and Clean links |
+| `POST /api/artifacts/:id/short-link` | Owner / instance owner | `{mode: "read" \| "clean"}` -> `201 {code, mode, shortUrl}` (12-char base62; edit and sync links refused) |
+| `DELETE /api/artifacts/:id/short-link` | Owner / instance owner | Revoke active short link(s) (`?mode=read\|clean` or all) |
 | `POST /api/artifacts/:id/comment-link` | Owner / instance owner / write | Create or rotate the comment capability link |
 | `POST /api/artifacts/:id/edit-link` | Owner / instance owner | Atomically rotate write token hash and Fossil `editor` sync password; returns fresh `editUrl` and `cloneUrl` |
 | `PATCH /api/artifacts/:id/manage` | Creator / instance owner (or legacy bearer for expiration-only) | `{archived?, title?, ownerId?, expiresAt?, collection?}` -> `200 {ok:true}` or `202 {ok:true, expirationPending:true}` |

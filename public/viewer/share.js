@@ -49,6 +49,9 @@ export function createShareController({
   let commentRenew = { state: 'idle', timer: 0, error: '' };
   let editLinkState = { busy: false, error: '' };
   let cleanLinkState = { state: 'idle', timer: 0, error: '' };
+  let shortLinks = { read: null, clean: null };
+  let shortLinksLoaded = false;
+  let shortLinkState = { busy: false, error: '' };
 
   let publications = [];
   let publicationCursor = '';
@@ -296,6 +299,7 @@ export function createShareController({
           const res = await linkMutation('clean-link', 'POST', () => getArt().newCleanLink());
           if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || getArt()?.id !== id)) return;
           setKnownToken('cleanToken', res.cleanToken);
+          shortLinks = { ...shortLinks, clean: null };
           cleanLinkState = { state: 'idle', timer: 0, error: '' };
         } catch (e) {
           if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || getArt()?.id !== id)) return;
@@ -319,6 +323,7 @@ export function createShareController({
           await linkMutation('clean-link', 'DELETE', () => getArt().revokeCleanLink());
           if (shareAuthority().useAccountManage && (!stillCurrent(epoch, owner) || getArt()?.id !== id)) return;
           setKnownToken('cleanToken', '');
+          shortLinks = { ...shortLinks, clean: null };
           cleanModeChecked = false;
           cleanLinkState = { state: 'idle', timer: 0, error: '' };
         } catch (e) {
@@ -337,7 +342,101 @@ export function createShareController({
       box.append(el('p', { className: 'clean-note', textContent: 'Clean link is still active for recipients who already have it. Check the box to copy or disable it.' }));
     }
     row.append(box);
+    if (shareAuthority().canManage) row.append(shortLinkBox(usingClean ? 'clean' : 'read'));
     return row;
+  }
+
+  async function loadShortLinks(refetch = false) {
+    if (!shareAuthority().canManage) return;
+    if (shortLinksLoaded && !refetch) return;
+    const epoch = getEpoch(), owner = getAccountId(), id = getArt()?.id;
+    if (!id) return;
+    try {
+      const data = await manageRequest(managePath('short-links'));
+      if (!stillCurrent(epoch, owner) || getArt()?.id !== id) return;
+      shortLinks = { read: data?.read || null, clean: data?.clean || null };
+      shortLinksLoaded = true;
+      renderShare();
+    } catch {
+      // Keep Share usable even if short-links lookup fails.
+    }
+  }
+
+  function shortLinkBox(mode) {
+    const activeUrl = shortLinks[mode];
+    const busy = shortLinkState.busy;
+    const wrap = el('div', { className: 'short-link-box' });
+    if (!activeUrl) {
+      const createBtn = el('button', {
+        id: 'createShortLink',
+        type: 'button',
+        className: 'text-btn',
+        textContent: busy ? 'Creating…' : `Create short ${mode === 'clean' ? 'clean ' : ''}link`,
+        disabled: busy,
+      });
+      createBtn.addEventListener('click', async () => {
+        shortLinkState = { busy: true, error: '' };
+        renderShare();
+        const epoch = getEpoch(), owner = getAccountId(), id = getArt().id;
+        try {
+          const res = await manageRequest(managePath('short-link'), { method: 'POST', body: { mode } });
+          if (!stillCurrent(epoch, owner) || getArt()?.id !== id) return;
+          shortLinks = { ...shortLinks, [mode]: res.shortUrl };
+          shortLinksLoaded = true;
+          shortLinkState = { busy: false, error: '' };
+          notice('Short link created.');
+        } catch (e) {
+          if (!stillCurrent(epoch, owner) || getArt()?.id !== id) return;
+          shortLinkState = { busy: false, error: `Could not create short link: ${e.message}` };
+        }
+        renderShare();
+      });
+      wrap.append(createBtn);
+    } else {
+      const input = el('input', { id: 'shortLinkUrl', readOnly: true, value: activeUrl, 'aria-label': 'Short link URL' });
+      const copy = el('button', { type: 'button', textContent: 'Copy' });
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(activeUrl);
+          copy.textContent = 'Copied';
+          setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+        } catch {
+          input.select();
+        }
+      });
+      const revoke = el('button', {
+        id: 'revokeShortLink',
+        type: 'button',
+        className: 'text-btn danger',
+        textContent: busy ? 'Working…' : 'Revoke',
+        disabled: busy,
+      });
+      revoke.addEventListener('click', async () => {
+        shortLinkState = { busy: true, error: '' };
+        renderShare();
+        const epoch = getEpoch(), owner = getAccountId(), id = getArt().id;
+        try {
+          await manageRequest(managePath(`short-link?mode=${mode}`), { method: 'DELETE' });
+          if (!stillCurrent(epoch, owner) || getArt()?.id !== id) return;
+          shortLinks = { ...shortLinks, [mode]: null };
+          shortLinkState = { busy: false, error: '' };
+          notice('Short link revoked.');
+        } catch (e) {
+          if (!stillCurrent(epoch, owner) || getArt()?.id !== id) return;
+          shortLinkState = { busy: false, error: `Could not revoke short link: ${e.message}` };
+        }
+        renderShare();
+      });
+      wrap.append(
+        el('div', { className: 'short-link-row' },
+          el('span', { className: 'hint', textContent: `Short ${mode} link` }),
+          input,
+          copy,
+          revoke),
+      );
+    }
+    if (shortLinkState.error) wrap.append(el('p', { className: 'clean-note danger', textContent: shortLinkState.error }));
+    return wrap;
   }
 
   function moreLinksDisclosure(rows, summaryLabel) {
@@ -659,6 +758,9 @@ export function createShareController({
     $('peopleForm').reset();
     publications = [];
     publicationCursor = '';
+    shortLinks = { read: null, clean: null };
+    shortLinksLoaded = false;
+    shortLinkState = { busy: false, error: '' };
     shareTab = 'links';
     cleanModeChecked = false;
     $('shareTabs').hidden = true;
@@ -683,6 +785,6 @@ export function createShareController({
 
   return {
     renderShare, syncShareTabs, loadPeople, renderPeople, loadPublications,
-    renderPublications, resetAccount, hasUnsavedPeople, setGuestCount,
+    renderPublications, loadShortLinks, resetAccount, hasUnsavedPeople, setGuestCount,
   };
 }

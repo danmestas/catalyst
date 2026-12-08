@@ -8,6 +8,7 @@ const PUBLISH_HELP = 'https://github.com/danmestas/catalyst/blob/main/docs/self-
 const EVENT_KIND = {
   publish: 'artifacts', delete: 'artifacts', expired: 'artifacts',
   'rotate-comment-link': 'artifacts', 'rotate-clean-link': 'artifacts', 'revoke-clean-link': 'artifacts',
+  'create-short-link': 'artifacts', 'revoke-short-link': 'artifacts',
   archive: 'artifacts', restore: 'artifacts', rename: 'artifacts', transfer: 'artifacts',
   sharing_change: 'artifacts', expiration: 'artifacts',
   invite: 'people', invite_withdrawn: 'people', account_disabled: 'people', account_active: 'people',
@@ -278,6 +279,8 @@ export function createAdminViews({
       'rotate-comment-link': ['rotated the comment link for ', artifact],
       'rotate-clean-link': ['created or rotated the clean read link for ', artifact],
       'revoke-clean-link': ['disabled the clean read link for ', artifact],
+      'create-short-link': ['created a short link for ', artifact],
+      'revoke-short-link': ['revoked a short link for ', artifact],
       invite: ['invited ', target || 'someone'], invite_withdrawn: ['withdrew the invitation to ', target || 'someone'], archive: ['archived ', artifact], restore: ['restored ', artifact], rename: ['renamed ', artifact],
       transfer: ['transferred ', artifact], sharing_change: ['changed who can open ', artifact], expiration: ['changed the expiration of ', artifact], sign_in: ['signed in'],
       account_disabled: ['suspended ', target || 'an account'], account_active: ['reactivated ', target || 'an account'],

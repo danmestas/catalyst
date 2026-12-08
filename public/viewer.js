@@ -616,6 +616,7 @@ async function loadAccountInfo() {
       if (!$('shareMenu').hidden) {
         loadPublications();
         loadPeople();
+        loadShortLinks();
         guestUI.loadGuests();
       }
     }
@@ -2573,7 +2574,7 @@ const shareUI = createShareController({
   cleanLinkWith,
   getGuestUI: () => guestUI,
 });
-const { renderShare, syncShareTabs, loadPeople, loadPublications } = shareUI;
+const { renderShare, syncShareTabs, loadPeople, loadPublications, loadShortLinks } = shareUI;
 
 // ─── Popovers: one open at a time; Escape or a click elsewhere closes it ────
 const popovers = [['titleBtn', 'titleMenu'], ['exportBtn', 'exportMenu'], ['shareBtn', 'shareMenu'], ['moreBtn', 'moreMenu']];
@@ -2596,6 +2597,7 @@ for (const [btn, menu] of popovers) {
     if (open && menu === 'shareMenu') {
       loadPublications();
       loadPeople();
+      loadShortLinks();
       guestUI.loadGuests();
     }
     if (open && menu === 'exportMenu') closeInspector();
