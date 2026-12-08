@@ -588,6 +588,41 @@ dialog.manage-dialog::backdrop { background: var(--overlay); }
 .dialog-actions .primary { background: var(--ink); color: var(--bar); border-color: var(--ink); }
 .primary:disabled { background: var(--wash); color: var(--muted); border-color: var(--line-strong); opacity: 1; cursor: default; }
 
+.version-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.version-diff-btn { min-height: 28px; padding: 0 8px; font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; background: transparent; cursor: pointer; }
+.version-diff-btn:hover { background: var(--wash); color: var(--ink); }
+.diff-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: end; margin: 0 0 10px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--wash); }
+.diff-controls label { display: grid; gap: 3px; font-size: 11px; color: var(--muted); min-width: 0; }
+.diff-controls select { min-width: 0; width: 100%; font-size: 11.5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.diff-controls button { min-height: 28px; padding: 0 10px; font-size: 12px; }
+.diff-dialog { width: min(920px, calc(100vw - 24px)); max-width: none; max-height: calc(100vh - 32px); padding: 0; }
+.diff-shell { display: flex; flex-direction: column; max-height: calc(100vh - 32px); padding: 16px 18px; gap: 10px; }
+.diff-dialog-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.diff-dialog-bar label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.diff-dialog-bar select { max-width: 260px; font-size: 12px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.diff-body { display: flex; flex-direction: column; gap: 10px; overflow: auto; min-height: 0; }
+.diff-file { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.diff-file-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--wash); cursor: pointer; font-size: 12.5px; list-style: none; }
+.diff-file-head::-webkit-details-marker { display: none; }
+.diff-file-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-file-stats { margin-left: auto; font-size: 11.5px; white-space: nowrap; }
+.diff-badge { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; }
+.diff-badge-added { background: color-mix(in srgb, #16a34a 16%, transparent); color: #15803d; }
+.diff-badge-removed { background: color-mix(in srgb, #dc2626 16%, transparent); color: #b91c1c; }
+.diff-badge-modified { background: color-mix(in srgb, #d97706 16%, transparent); color: #b45309; }
+:root[data-theme="dark"] .diff-badge-added { color: #86efac; }
+:root[data-theme="dark"] .diff-badge-removed { color: #fca5a5; }
+:root[data-theme="dark"] .diff-badge-modified { color: #fcd34d; }
+.diff-binary-note { margin: 0; padding: 10px 12px; font-size: 12px; }
+.diff-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; overflow-x: auto; }
+.diff-line { display: grid; grid-template-columns: 3.2em 3.2em 1.4em minmax(0, 1fr); padding: 0 8px; white-space: pre; }
+.diff-line.diff-hunk { display: block; padding: 3px 10px; color: var(--muted); background: var(--wash); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 11.5px; }
+.diff-line.diff-add { background: color-mix(in srgb, #16a34a 14%, transparent); }
+.diff-line.diff-del { background: color-mix(in srgb, #dc2626 14%, transparent); }
+.diff-num { color: var(--muted); text-align: right; padding-right: 8px; user-select: none; opacity: .75; }
+.diff-sign { user-select: none; color: var(--muted); }
+.diff-text { min-width: 0; }
+
 #toast {
   position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 20;
   display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; width: max-content; max-width: calc(100vw - 24px);
@@ -640,6 +675,7 @@ dialog.manage-dialog::backdrop { background: var(--overlay); }
   .clean-check { min-height: 36px; }
   #threadPanel, #historyPanel { width: auto; }
   #oldStrip { gap: 6px; padding-inline: 8px; }
+  .diff-controls { grid-template-columns: 1fr; }
   #toast { left: max(12px, env(safe-area-inset-left, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); width: auto; max-width: none; transform: none; }
   .comment-actions { flex-wrap: wrap; }
   .comment-actions .hint:not(:empty) { flex-basis: 100%; }
