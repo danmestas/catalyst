@@ -16,8 +16,8 @@ npm run build:wasm     # fossil/ → src/fossil.wasm
 - **Never install or use another `wasm-opt`** (Homebrew, apt, a TinyGo-bundled one on your
   PATH). The build uses `node_modules/.bin/wasm-opt` for TinyGo's own passes and a final
   `-Oz` pass, which is what makes the engine the same size on every OS.
-- A correct build prints about **1,798,900 bytes, 753,400 gzipped**. The build fails above
-  800,000 bytes gzipped. Find the cause (README, "Building the Fossil engine") rather than
+- A correct build prints about **1,800,000 bytes, 754,000 gzipped**. The build fails above
+  800,000 bytes gzipped. Find the cause (`docs/developing.md`) rather than
   raising the budget. Raise `FOSSIL_WASM_MAX_GZIP` only when a change in the same commit
   needs it, and say so in the commit message.
 - `GO_COMPILER=go` builds a much larger engine for debugging. Never deploy it.
@@ -27,10 +27,11 @@ npm run build:wasm     # fossil/ → src/fossil.wasm
 ```bash
 npm run typecheck
 npm run test:go        # driver and size-limit unit tests
-npm test               # end-to-end and Pikchr tests (starts its own wrangler dev)
+npm run test:unit      # fast parallel unit suite (~2s)
+npm test               # unit + Wrangler e2e suites
 ```
 
-Run all three before pushing. CI runs the same, plus the build.
+Run `typecheck`, `test:go`, and `npm test` before pushing. CI (`ci/test.yml`) runs the same plus `build:wasm` and `npm run test:browser`. See `docs/developing.md`.
 
 ## Deploy
 

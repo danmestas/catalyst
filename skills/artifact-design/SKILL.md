@@ -1,6 +1,6 @@
 ---
 name: artifact-design
-description: Design rules and the page contract for HTML pages published with html-artifact-publisher. Load it before writing any HTML page (or directory of files) that will be published or updated with this publisher, including revisions of an existing artifact, and before turning Markdown or notes into a page.
+description: Design rules and the page contract for HTML pages published with Catalyst. Load it before writing any HTML page (or directory of files) that will be published or updated with this publisher, including revisions of an existing artifact, and before turning Markdown or notes into a page.
 ---
 
 # Artifact design
