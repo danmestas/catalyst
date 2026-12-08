@@ -672,6 +672,7 @@ function renderChrome() {
   renderVersions();
   renderShare();
   renderThreads();
+  sidebarUI.loadCollection();
   if (!$('threadPanel').hidden) placeInspector();
 }
 
@@ -2640,6 +2641,7 @@ document.addEventListener('keydown', e => {
 
 const sidebarUI = createSidebarController({
   getArt: () => art,
+  getInfo: () => info,
   getEpoch: () => identityEpoch,
   getAccountId: () => accountId,
   setAccountId: next => { accountId = next; },
