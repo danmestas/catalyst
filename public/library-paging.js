@@ -42,7 +42,8 @@ export function validJump(value, pages) {
 }
 
 export function listContext(state) {
-  return JSON.stringify([state.view, state.q, state.sort, state.ownerId, state.status, state.expiry]);
+  const topics = Array.isArray(state.topics) ? [...state.topics].sort() : [];
+  return JSON.stringify([state.view, state.q, state.sort, state.ownerId, state.status, state.expiry, state.collection || '', topics, state.project || '']);
 }
 
 export function resetPage(state) { return { ...state, page: 1 }; }

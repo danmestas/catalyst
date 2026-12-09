@@ -26,10 +26,10 @@ Unknown and forbidden private artifact requests return `404`. Public snapshots o
 | `GET /s/:code` | Public redirect | `302 Found` redirect to `/v/:id#<readToken>` or `/c/:id#<cleanToken>` with `Cache-Control: no-store` and `Referrer-Policy: no-referrer` (`404` when revoked, expired, or binned) |
 | `GET /p/:id` | Account / owner | Private static HTML preview for library cards |
 | `GET /studio/*` | Optional | Same-origin proxy to `STUDIO_ORIGIN` (Pikchr Studio) when configured |
-| `POST /api/artifacts` | Owner / account | Create `{title, files: {path: base64}, slug?, ttlSeconds?, message?, icon?, project?, collection?, cleanLink?}` -> `201 {id, tip, viewerUrl, editUrl, commentUrl, cleanUrl?, cloneUrl, expiresAt}` |
-| `GET /api/artifacts` | Owner / account | List artifacts, most recently updated first |
-| `GET /api/artifacts/:id` | Read | `{title, role, tip, timeline, expiresAt, attached, icon, collection, ...}`; `?tip` returns only the tip |
-| `PUT /api/artifacts/:id` | Write | `{parent, files, message?, title?, icon?, collection?}` -> `{tip, parent}`; `409` if `parent` is stale |
+| `POST /api/artifacts` | Owner / account | Create `{title, files: {path: base64}, slug?, ttlSeconds?, message?, icon?, project?, collection?, topics?, cleanLink?}` -> `201 {id, tip, viewerUrl, editUrl, commentUrl, cleanUrl?, cloneUrl, expiresAt}` |
+| `GET /api/artifacts` | Owner / account | List artifacts, most recently updated first (`?collection=`, repeatable `?topic=` AND-filtered, `?project=` manager-only) |
+| `GET /api/artifacts/:id` | Read | `{title, role, tip, timeline, expiresAt, attached, icon, collection, topics, ...}`; `?tip` returns only the tip (clean links keep minimal fields; `project` is manager-only) |
+| `PUT /api/artifacts/:id` | Write | `{parent, files, message?, title?, icon?, collection?, topics?}` -> `{tip, parent}`; `409` if `parent` is stale (metadata-only `collection`/`topics` edits require manage permission) |
 | `DELETE /api/artifacts/:id` | Write / owner | Move to recycle bin (`?forever=1` deletes permanently) |
 | `GET /api/artifacts/:id/bundle?at=` | Read / clean | `{checkin, files: {path: base64}, missing, blobs: {path: {sha256, size, type, url}}}` |
 | `GET /api/artifacts/:id/files/<path>?at=` | Read | Raw bytes of one file at the selected check-in |
@@ -49,7 +49,8 @@ Unknown and forbidden private artifact requests return `404`. Public snapshots o
 | `DELETE /api/artifacts/:id/short-link` | Owner / instance owner | Revoke active short link(s) (`?mode=read\|clean` or all) |
 | `POST /api/artifacts/:id/comment-link` | Owner / instance owner / write | Create or rotate the comment capability link |
 | `POST /api/artifacts/:id/edit-link` | Owner / instance owner | Atomically rotate write token hash and Fossil `editor` sync password; returns fresh `editUrl` and `cloneUrl` |
-| `PATCH /api/artifacts/:id/manage` | Creator / instance owner (or legacy bearer for expiration-only) | `{archived?, title?, ownerId?, expiresAt?, collection?}` -> `200 {ok:true}` or `202 {ok:true, expirationPending:true}` |
+| `PATCH /api/artifacts/:id/manage` | Creator / instance owner (or legacy bearer for expiration-only) | `{archived?, title?, ownerId?, expiresAt?, collection?, topics?, project?}` -> `200 {ok:true}` or `202 {ok:true, expirationPending:true}` |
+| `POST /api/artifacts/organize` | Account (manageable IDs) | Atomic bulk update `{ids: string[], collection?: string\|null, topics?: string[], addTopics?: string[], removeTopics?: string[]}` (1–100 IDs, max 12 topics per artifact) -> `200 {ok:true, updated}` |
 | `GET /api/bin` | Owner / account | List artifacts currently in the 30-day recycle bin |
 | `POST /api/bin/:id/restore` | Owner / instance owner | Restore a binned artifact (clears expired deadline) |
 | `DELETE /api/bin/:id` | Owner / instance owner | Permanently purge a binned artifact |

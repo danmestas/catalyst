@@ -10,8 +10,9 @@ import { readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, mkdirSy
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
-import { Artifact, ConflictError, createArtifact, listArtifacts, parseFragment } from '../public/client.js';
+import { Artifact, ConflictError, createArtifact, listArtifacts, organizeArtifacts, parseFragment } from '../public/client.js';
 import { ICON_NAMES, validIcon } from '../public/icons.js';
+import { parseTopicInput } from '../public/organization.js';
 import { loadPikchr, pikchrBlocks } from './pikchr.mjs';
 import { externalReferenceWarnings, htmlDocumentProblems } from './input-validation.mjs';
 import { redact, runWatch } from './watch.mjs';
@@ -23,7 +24,8 @@ Usage:
   node scripts/publish-html.mjs update <edit-or-plain-url> <file.html | dir> [--message <text>] [--title <text>] [--notes <file>]
   node scripts/publish-html.mjs read <url> [--out <dir>]
   node scripts/publish-html.mjs history <url>
-  node scripts/publish-html.mjs list
+  node scripts/publish-html.mjs list [--collection <name>] [--topic <slug>]... [--project <owner/name>]
+  node scripts/publish-html.mjs organize <url-or-id...> [--collection <name|none>] [--topic <slug>]... [--add-topic <slug>]... [--remove-topic <slug>]... [--project <owner/name|none>]
   node scripts/publish-html.mjs search <query> [--artifact <url>] [--limit 25] [--cursor <cursor>] [--json]
   node scripts/publish-html.mjs delete <edit-or-plain-url> [--forever]
   node scripts/publish-html.mjs restore <url-or-id>   (takes an artifact out of the recycle bin)
@@ -38,7 +40,9 @@ Publish options:
                      ${ICON_NAMES.join(', ')}
   --ttl <duration>   Lifespan: 1h, 6h, 24h, 7d, 30d, never.
                      Pass --ttl on every publish; omitted, the artifact is kept (never)
-  --project <name>   Repository the page belongs to (default: this folder's git origin, as owner/name)
+  --collection <name> Collection or project bucket (1-60 chars; use "none" to clear in update/organize)
+  --topic <slug>     Topic tag (repeatable or comma-separated, lowercase; max 12 per artifact)
+  --project <name>   Repository the page belongs to (default: zit remote or git origin, as owner/name)
   --slug <slug>      Optional vanity slug
   --message <text>   Check-in comment (default: "Publish <name>" / "Update <name>")
   --notes <file>     Store <file> as NOTES.md next to index.html (publish and update);
@@ -106,7 +110,8 @@ Links:
 
 const args = process.argv.slice(2);
 const booleanFlags = new Set(['--clean-link', '--revoke', '--forever', '--delete-local', '--json', '--copy', '--no-clipboard', '--once', '--help', '-h']);
-const flagsWithValues = new Set(['--icon', '--title', '--ttl', '--project', '--slug', '--message', '--notes', '--out', '--since', '--interval', '--cache', '--limit', '--cursor', '--artifact']);
+const flagsWithValues = new Set(['--icon', '--title', '--ttl', '--project', '--collection', '--topic', '--add-topic', '--remove-topic', '--slug', '--message', '--notes', '--out', '--since', '--interval', '--cache', '--limit', '--cursor', '--artifact']);
+const repeatableFlags = new Set(['--topic', '--add-topic', '--remove-topic']);
 const parsedFlags = new Map();
 const positional = [];
 for (let i = 0; i < args.length; i++) {
@@ -123,15 +128,22 @@ for (let i = 0; i < args.length; i++) {
     continue;
   }
   if (flagsWithValues.has(flag)) {
+    let val;
     if (eq > 0) {
-      const val = token.slice(eq + 1);
+      val = token.slice(eq + 1);
       if (!val) die(`${flag} needs a value`, 2);
-      parsedFlags.set(flag, val);
     } else {
       const next = args[i + 1];
       if (next === undefined || next.startsWith('--')) die(`${flag} needs a value`, 2);
-      parsedFlags.set(flag, next);
+      val = next;
       i++;
+    }
+    if (repeatableFlags.has(flag)) {
+      const list = parsedFlags.get(flag) || [];
+      list.push(val);
+      parsedFlags.set(flag, list);
+    } else {
+      parsedFlags.set(flag, val);
     }
     continue;
   }
@@ -142,13 +154,14 @@ for (let i = 0; i < args.length; i++) {
 }
 const hasFlag = flag => parsedFlags.has(flag);
 const flagValue = flag => (typeof parsedFlags.get(flag) === 'string' ? parsedFlags.get(flag) : undefined);
+const flagValues = flag => (Array.isArray(parsedFlags.get(flag)) ? parsedFlags.get(flag) : []);
 
 if (hasFlag('--help') || hasFlag('-h')) {
   console.log(HELP);
   process.exit(0);
 }
 
-const COMMANDS = new Set(['publish', 'update', 'read', 'history', 'list', 'search', 'delete', 'restore', 'expire', 'new-comment-link', 'clean-link', 'watch']);
+const COMMANDS = new Set(['publish', 'update', 'read', 'history', 'list', 'organize', 'search', 'delete', 'restore', 'expire', 'new-comment-link', 'clean-link', 'watch']);
 const command = COMMANDS.has(positional[0]) ? positional.shift() : 'publish';
 
 const icon = flagValue('--icon');
@@ -176,9 +189,20 @@ function env(name) {
   return v.replace(/\/$/, '');
 }
 
+/** Extract owner/name from a Zeitforge (zit) or Git remote URL. */
+function parseProjectRemote(remote) {
+  const s = String(remote || '').trim();
+  if (!s) return '';
+  const zitMatch = /\/r\/([^/:?#]+)\/([^/:?#]+?)(?:\.git)?\/?$/.exec(s);
+  if (zitMatch) return `${zitMatch[1]}/${zitMatch[2]}`;
+  if (/\/r\/[^/:?#]+\/?$/.test(s)) return '';
+  const gitMatch = /[:/]([^/:?#]+)\/([^/:?#]+?)(?:\.git)?\/?$/.exec(s);
+  return gitMatch ? `${gitMatch[1]}/${gitMatch[2]}` : '';
+}
+
 /**
- * The repository a page belongs to: --project, else this folder's git origin
- * reduced to owner/name. None outside a repository, or with no origin.
+ * The repository a page belongs to: --project, else this folder's zit remote
+ * or git origin reduced to owner/name. None outside a repository, or with no remote.
  */
 function projectField(inputPath) {
   const valid = p => /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(p) && !p.includes('..');
@@ -189,11 +213,33 @@ function projectField(inputPath) {
   }
   // The repository the page lives in, not the one the command happens to run from.
   const cwd = statSync(inputPath).isDirectory() ? inputPath : dirname(inputPath);
+  const zit = spawnSync('zit', ['remote'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  if (zit.status === 0) {
+    const project = parseProjectRemote(zit.stdout.split('\n')[0]);
+    if (valid(project)) return { project };
+  }
   const r = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   const remote = r.status === 0 ? r.stdout.trim() : '';
-  const m = /[:/]([^/:]+)\/([^/]+?)(?:\.git)?\/?$/.exec(remote);
-  const project = m ? `${m[1]}/${m[2]}` : '';
+  const project = parseProjectRemote(remote);
   return valid(project) ? { project } : {};
+}
+
+function parseTopicFlag(flag) {
+  const raw = flagValues(flag);
+  if (!raw.length) return undefined;
+  const parsed = parseTopicInput(raw.join(','));
+  if ('error' in parsed) die(`${flag}: ${parsed.error}`, 2);
+  return parsed.value;
+}
+
+function parseCollectionFlag({ allowClear = false } = {}) {
+  if (!hasFlag('--collection')) return undefined;
+  const raw = (flagValue('--collection') ?? '').trim();
+  if (allowClear && raw.toLowerCase() === 'none') return null;
+  if (!raw || raw.length > 60 || /[\u0000-\u001f\u007f]/.test(raw)) {
+    die('--collection must be 1-60 printable characters', 2);
+  }
+  return raw;
 }
 
 function parseTtl(raw) {
@@ -305,6 +351,8 @@ async function publish() {
   if (rawTtl === undefined && !jsonOnly) {
     console.warn('Note: --ttl omitted; the artifact is kept. Pass --ttl 24h for a short-lived link, or --ttl never to say so.');
   }
+  const collection = parseCollectionFlag();
+  const topics = parseTopicFlag('--topic');
   const result = await createArtifact(base, token, {
     title,
     icon,
@@ -314,6 +362,8 @@ async function publish() {
     ttlSeconds: parseTtl(rawTtl ?? 'never'),
     slug: flagValue('--slug'),
     ...projectField(filePath),
+    ...(collection !== undefined ? { collection } : {}),
+    ...(topics !== undefined ? { topics } : {}),
     cleanLink: hasFlag('--clean-link'),
   });
   output({
@@ -429,10 +479,14 @@ async function update() {
       ? `this is a ${role} link; updating needs the edit link`
       : `this account has ${role} access only and cannot edit this artifact; use its edit link`);
   }
+  const collection = parseCollectionFlag({ allowClear: true });
+  const topics = parseTopicFlag('--topic');
   let result;
   try {
     result = await link.art.publish(tip, files, flagValue('--message') ?? `Update ${basename(filePath)}`, {
       title: flagValue('--title'), user, icon, ...projectField(filePath),
+      ...(collection !== undefined ? { collection } : {}),
+      ...(topics !== undefined ? { topics } : {}),
     });
   } catch (e) {
     if (e instanceof ConflictError) die(`${e.message}. Nothing was saved.`, 3);
@@ -482,9 +536,64 @@ async function history() {
 }
 
 async function list() {
-  const { artifacts } = await listArtifacts(env('HTML_PUBLISHER_URL'), env('HTML_PUBLISHER_TOKEN'));
+  const collection = parseCollectionFlag();
+  const topics = parseTopicFlag('--topic');
+  const project = flagValue('--project');
+  if (project !== undefined && (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(project) || project.includes('..'))) {
+    die('invalid --project: use owner/name', 2);
+  }
+  const { artifacts } = await listArtifacts(env('HTML_PUBLISHER_URL'), env('HTML_PUBLISHER_TOKEN'), { collection, topics, project });
   if (jsonOnly) return console.log(JSON.stringify(artifacts));
-  for (const a of artifacts) console.log(`${a.id}  ${a.updatedAt}  ${a.title}`);
+  for (const a of artifacts) {
+    const tags = [a.collection ? `[${a.collection}]` : '', ...(a.topics || []).map(t => `#${t}`)].filter(Boolean).join(' ');
+    console.log(`${a.id}  ${a.updatedAt}  ${a.title}${tags ? `  ${tags}` : ''}`);
+  }
+}
+
+async function organize() {
+  if (!positional.length) die('usage: organize <url-or-id...> [--collection <name|none>] [--topic <slug>] [--add-topic <slug>] [--remove-topic <slug>] [--project <owner/name|none>]', 2);
+  const configured = new URL(env('HTML_PUBLISHER_URL'));
+  if (!['http:', 'https:'].includes(configured.protocol) || configured.username || configured.password
+    || configured.pathname !== '/' || configured.search || configured.hash) die('HTML_PUBLISHER_URL must be a bare origin', 2);
+  const ids = positional.map(raw => {
+    if (/^https?:/.test(raw)) {
+      let u;
+      try { u = new URL(raw); } catch { die(`not a URL: ${redact(raw)}`, 2); }
+      if (u.origin !== configured.origin) die('artifact origin must match HTML_PUBLISHER_URL', 2);
+      const m = /^\/[vc]\/([A-Za-z0-9_-]{1,64})$/.exec(u.pathname);
+      if (!m) die(`not an artifact link: ${redact(raw)}`, 2);
+      return m[1];
+    }
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(raw)) die(`invalid artifact ID: ${raw}`, 2);
+    return raw;
+  });
+  const collection = parseCollectionFlag({ allowClear: true });
+  const topics = parseTopicFlag('--topic');
+  const addTopics = parseTopicFlag('--add-topic');
+  const removeTopics = parseTopicFlag('--remove-topic');
+  if (topics !== undefined && (addTopics !== undefined || removeTopics !== undefined)) {
+    die('cannot combine --topic with --add-topic or --remove-topic', 2);
+  }
+  let project;
+  if (hasFlag('--project')) {
+    const raw = (flagValue('--project') ?? '').trim();
+    if (raw.toLowerCase() === 'none') project = null;
+    else if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(raw) || raw.includes('..')) die('invalid --project: use owner/name or none', 2);
+    else project = raw;
+  }
+  if (collection === undefined && project === undefined && topics === undefined && addTopics === undefined && removeTopics === undefined) {
+    die('specify --collection, --topic, --add-topic, --remove-topic, or --project', 2);
+  }
+  const result = await organizeArtifacts(configured.origin, env('HTML_PUBLISHER_TOKEN'), {
+    ids,
+    ...(collection !== undefined ? { collection } : {}),
+    ...(project !== undefined ? { project } : {}),
+    ...(topics !== undefined ? { topics } : {}),
+    ...(addTopics !== undefined ? { addTopics } : {}),
+    ...(removeTopics !== undefined ? { removeTopics } : {}),
+  });
+  if (jsonOnly) return console.log(JSON.stringify(result));
+  console.log(`Organized ${result.updated} artifact${result.updated === 1 ? '' : 's'}.`);
 }
 
 async function search() {
@@ -670,7 +779,7 @@ function output(result, viewerUrl) {
   }
 }
 
-const run = { publish, update, read, history, list, search, delete: remove, restore, expire, 'new-comment-link': newCommentLink, 'clean-link': cleanLink, watch }[command];
+const run = { publish, update, read, history, list, organize, search, delete: remove, restore, expire, 'new-comment-link': newCommentLink, 'clean-link': cleanLink, watch }[command];
 try {
   await run();
 } catch (e) {

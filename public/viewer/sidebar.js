@@ -47,7 +47,29 @@ export function createSidebarController({
     }));
   }
 
+  function renderTopics() {
+    const block = $('topicsBlock');
+    if (!block) return;
+    const topics = Array.isArray(getInfo()?.topics) ? getInfo().topics : [];
+    if (sidebarUnavailable || !topics.length) {
+      block.hidden = true;
+      $('topicsList').replaceChildren();
+      return;
+    }
+    block.hidden = false;
+    $('topicsList').replaceChildren(...topics.map(topic => {
+      const link = el('a', {
+        className: 'viewer-topic-chip',
+        href: `/?topic=${encodeURIComponent(topic)}`,
+        textContent: `#${topic}`,
+      });
+      link.addEventListener('click', e => outgoingGuard(e));
+      return link;
+    }));
+  }
+
   function renderCollection() {
+    renderTopics();
     const block = $('collectionBlock');
     if (!block) return;
     const collection = getInfo()?.collection || '';
@@ -198,6 +220,10 @@ export function createSidebarController({
       $('collectionBlock').hidden = true;
       $('collectionList').replaceChildren();
       $('collectionStatus').textContent = '';
+    }
+    if ($('topicsBlock')) {
+      $('topicsBlock').hidden = true;
+      $('topicsList').replaceChildren();
     }
   }
 

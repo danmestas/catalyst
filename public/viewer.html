@@ -36,6 +36,7 @@
         <button id="uploadFilesBtn" type="button" hidden>Upload files…</button>
         <button id="uploadFolderBtn" type="button" hidden>Upload a folder…</button>
         <button id="renameBtn" type="button" hidden>Rename…</button>
+        <button id="organizeBtn" type="button" hidden>Organize…</button>
         <button id="expirationBtn" type="button" hidden>Expiration…</button>
         <button id="archiveBtn" type="button" hidden>Archive</button>
         <button id="deleteBtn" class="danger delete-action" type="button" hidden>Delete artifact</button>
@@ -170,6 +171,10 @@
       <p id="collectionHeading" class="nav-heading"></p>
       <div id="collectionList" class="recent-list"></div>
       <p id="collectionStatus" class="collection-status muted" role="status"></p>
+    </div>
+    <div id="topicsBlock" class="topics-block" hidden>
+      <p class="nav-heading">Topics</p>
+      <div id="topicsList" class="viewer-topic-chips"></div>
     </div>
     <div class="recent-block">
       <p class="nav-heading">Recent</p>
@@ -344,6 +349,17 @@
     <label for="renameTitle">Title<input id="renameTitle" name="title" required maxlength="300" autocomplete="off"></label>
     <p id="renameStatus" class="hint" role="status" aria-live="polite"></p>
     <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save title</button></div>
+  </form>
+</dialog>
+
+<dialog id="organizeDialog" class="manage-dialog" aria-labelledby="organizeHeading">
+  <form id="organizeForm">
+    <div class="dialog-heading"><h2 id="organizeHeading">Organize artifact</h2><button type="button" class="icon" data-close aria-label="Close organize"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <label for="organizeCollection">Collection<input id="organizeCollection" name="collection" maxlength="60" placeholder="e.g. catalyst-fast" autocomplete="off"></label>
+    <label for="organizeTopics">Topics (comma- or space-separated)<input id="organizeTopics" name="topics" maxlength="520" placeholder="e.g. architecture, proposal" autocomplete="off"></label>
+    <label for="organizeProject">Repository (owner/name)<input id="organizeProject" name="project" maxlength="200" placeholder="e.g. craft-design-group/catalyst" autocomplete="off"></label>
+    <p id="organizeStatus" class="hint" role="status" aria-live="polite"></p>
+    <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save organization</button></div>
   </form>
 </dialog>
 

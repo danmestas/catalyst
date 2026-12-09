@@ -63,6 +63,14 @@
           <button data-view="starred" class="nav-button" type="button"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/></svg></span>Starred</button>
           <button data-view="publications" class="nav-button" type="button"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 15l6-6M8 17l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M13 7l1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/></svg></span>Published links</button>
         </nav>
+        <div id="collections-group" class="nav-facets" hidden>
+          <p class="nav-label">Collections</p>
+          <nav id="collections-list" class="facet-list" aria-label="Collections"></nav>
+        </div>
+        <div id="topics-group" class="nav-facets" hidden>
+          <p class="nav-label">Topics</p>
+          <nav id="topics-list" class="facet-list" aria-label="Topics"></nav>
+        </div>
         <div id="recent-group" class="recent-group" hidden>
           <p class="nav-label">Recent</p>
           <nav id="recent-list" class="recent-list" aria-label="Recent artifacts"></nav>
@@ -134,6 +142,14 @@
         </div>
       </details>
       <div id="page-error" class="error" role="alert" hidden></div>
+      <div id="bulk-bar" class="bulk-bar" role="region" aria-label="Organize selected artifacts" hidden>
+        <strong id="bulk-count" class="bulk-count"></strong>
+        <div class="bulk-actions">
+          <button id="bulk-collection-btn" type="button">Set collection…</button>
+          <button id="bulk-topics-btn" type="button">Topics…</button>
+          <button id="bulk-clear-btn" type="button" class="linkish">Clear</button>
+        </div>
+      </div>
       <nav id="list-pagination-top" class="list-pagination" data-pager-position="top" aria-label="Artifact pagination, top" hidden></nav>
       <div id="content"></div>
       <nav id="list-pagination-bottom" class="list-pagination" data-pager-position="bottom" aria-label="Artifact pagination, bottom" hidden></nav>

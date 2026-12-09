@@ -1,5 +1,5 @@
 // Shared by browser and Worker: a sign-in return is navigation, never access.
-const LIBRARY_KEYS = new Set(['view', 'q', 'sort', 'ownerId', 'status', 'expiry', 'kind', 'n', 'page', 'pageSize', 'layout', 'collection']);
+const LIBRARY_KEYS = new Set(['view', 'q', 'sort', 'ownerId', 'status', 'expiry', 'kind', 'n', 'page', 'pageSize', 'layout', 'collection', 'topic', 'project']);
 
 /**
  * A discussion reference from `?thread=`: a ticket uuid, 40 or 64 lowercase
@@ -32,8 +32,14 @@ export function safeReturnTo(value) {
     }
     if (url.pathname !== '/') return '/';
     const query = new URLSearchParams();
+    let topicCount = 0;
     for (const [key, entry] of url.searchParams) {
-      if (LIBRARY_KEYS.has(key) && entry.length <= 300) query.set(key, entry);
+      if (!LIBRARY_KEYS.has(key) || entry.length > 300) continue;
+      if (key === 'topic') {
+        if (topicCount < 12) { query.append(key, entry); topicCount++; }
+      } else {
+        query.set(key, entry);
+      }
     }
     return '/' + (query.size ? '?' + query.toString() : '');
   } catch { return '/'; }

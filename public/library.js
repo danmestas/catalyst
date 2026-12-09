@@ -1,5 +1,6 @@
 import { iconSvg, resolveIcon } from './icons.js';
 import { safeReturnTo } from './auth-return.js';
+import { collectionColorIndex } from './organization.js';
 import { PAGE_SIZES, readPaging, readLayout, pageRange, pageNumbers, pageForSize, validJump, listContext, resetPage, restoreListPage } from './library-paging.js';
 import {
   snippetParts, snippetPath, matchReason, termsNote, statusNote, coverageNote,
@@ -51,6 +52,12 @@ let resendTimer;
 let activityEvents = [];
 let recentItems = [];   // Real artifacts from the authorized recent query, memory only.
 let recentRequest = 0;
+let quarryOrigin = '';
+let libraryCollections = [];
+let libraryTopics = [];
+let selectedIds = new Set();
+let visibleManageableIds = [];
+let lastSelectedIndex = -1;
 let accountId = null;   // The signed-in account these in-memory caches belong to.
 let accountRole = null;
 let accountEpoch = 0;   // Invalidates completions from an earlier identity, even A → out → A.
@@ -67,9 +74,16 @@ function readState() {
   const view = Object.hasOwn(VIEWS, p.get('view')) ? p.get('view') : 'all';
   if (LIBRARY_VIEWS.includes(view)) layout = readLayout(p, preferences.layout);
   const batch = view === 'activity' ? EVENT_BATCH : BATCH;
+  const rawTopics = p.getAll('topic').flatMap(v => v.split(',')).map(v => v.trim().replace(/^#/, '').toLowerCase()).filter(v => /^[a-z0-9][a-z0-9._-]{0,39}$/.test(v));
+  const topics = [...new Set(rawTopics)].slice(0, 12).sort();
+  const collection = (p.get('collection') || '').trim().slice(0, 60);
+  const project = (p.get('project') || '').trim().slice(0, 200);
   return {
     ...readPaging(p),
     view, q: (p.get('q') || '').slice(0, 300), ownerId: view === 'admin' ? p.get('ownerId') || '' : '',
+    collection: (LIBRARY_VIEWS.includes(view) || view === 'admin') && view !== 'bin' ? collection : '',
+    topics: (LIBRARY_VIEWS.includes(view) || view === 'admin') && view !== 'bin' ? topics : [],
+    project: (LIBRARY_VIEWS.includes(view) || view === 'admin') && view !== 'bin' ? project : '',
     status: view === 'admin' && ['all', 'active', 'archived'].includes(p.get('status')) ? p.get('status') : 'all',
     expiry: view === 'admin' && p.get('expiry') === 'soon' ? 'soon' : 'all',
     kind: view === 'activity' && Object.hasOwn(KIND_LABELS, p.get('kind')) ? p.get('kind') : 'all',
@@ -181,6 +195,13 @@ function resetAccountCaches() {
   adminViews.reset();
   recentItems = [];
   recentLoaded = false;
+  libraryCollections = [];
+  libraryTopics = [];
+  selectedIds.clear();
+  visibleManageableIds = [];
+  lastSelectedIndex = -1;
+  renderFacets();
+  renderBulkBar();
   nextCursor = null;
   shownCount = 0;
   confirmedPage = null;
@@ -496,6 +517,11 @@ function stateUrl(value = state) {
   const p = new URLSearchParams();
   if (value.view !== 'all') p.set('view', value.view);
   if (value.q) p.set('q', value.q);
+  if ((LIBRARY_VIEWS.includes(value.view) || value.view === 'admin') && value.view !== 'bin') {
+    if (value.collection) p.set('collection', value.collection);
+    for (const topic of value.topics || []) p.append('topic', topic);
+    if (value.project) p.set('project', value.project);
+  }
   if (value.view === 'admin') {
     if (value.ownerId) p.set('ownerId', value.ownerId);
     if (value.status !== 'all') p.set('status', value.status);
@@ -547,7 +573,10 @@ function navigate(view) {
   clearTimeout(searchTimer);
   const sortable = LIBRARY_VIEWS.includes(view) || view === 'admin';
   const sort = !sortable && state.sort === 'expiry' ? 'recent' : state.sort;
-  state = { view, q: '', ownerId: '', status: 'all', expiry: 'all', kind: 'all', n: BATCH, page: 1, pageSize: state.pageSize, sort: sortAfterQuery(sort, 'q', '', sortChosen) };
+  state = { view, q: '', ownerId: '', collection: '', topics: [], project: '', status: 'all', expiry: 'all', kind: 'all', n: BATCH, page: 1, pageSize: state.pageSize, sort: sortAfterQuery(sort, 'q', '', sortChosen) };
+  selectedIds.clear();
+  lastSelectedIndex = -1;
+  renderBulkBar();
   resetPagination();
   writeUrl();
   syncSortChosen();
@@ -562,6 +591,10 @@ function setScope(view) {
   clearTimeout(searchTimer);
   state.view = view;
   state.ownerId = ''; state.status = 'all'; state.expiry = 'all'; state.kind = 'all';
+  if (view === 'bin') { state.collection = ''; state.topics = []; state.project = ''; }
+  selectedIds.clear();
+  lastSelectedIndex = -1;
+  renderBulkBar();
   resetPagination();
   writeUrl();
   syncSortChosen();
@@ -650,7 +683,7 @@ $('expiry-filter').addEventListener('change', () => {
 function clearFilters() {
   clearTimeout(searchTimer);
   const previous = state.q;
-  state.q = ''; state.ownerId = ''; state.status = 'all'; state.expiry = 'all'; state.kind = 'all';
+  state.q = ''; state.ownerId = ''; state.collection = ''; state.topics = []; state.project = ''; state.status = 'all'; state.expiry = 'all'; state.kind = 'all';
   // Inventory exposes expiry ordering as a removable filter, unlike the library.
   if (state.view === 'admin' && state.sort === 'expiry') { state.sort = 'recent'; sortChosen = false; }
   if (LIBRARY_VIEWS.includes(state.view) || state.view === 'admin') {
@@ -831,6 +864,9 @@ $('more').addEventListener('click', async () => {
     } else {
       const inventory = view === 'admin';
       const p = new URLSearchParams({ q: state.q, limit: String(BATCH), sort: state.sort, cursor: nextCursor });
+      if (state.collection) p.set('collection', state.collection);
+      for (const topic of state.topics || []) p.append('topic', topic);
+      if (state.project) p.set('project', state.project);
       if (inventory) { p.set('status', state.status); if (state.ownerId) p.set('ownerId', state.ownerId); if (state.expiry === 'soon') p.set('expiry', 'soon'); } else p.set('view', view);
       const data = await api(`${inventory ? '/api/admin/artifacts' : '/api/library'}?${p}`);
       if (seq !== loadSequence) return;
@@ -859,6 +895,9 @@ function renderActiveFilters() {
   const activity = state.view === 'activity';
   const plan = [];
   if (state.q) plan.push(['q', `Search: ${state.q}`]);
+  if (state.collection) plan.push(['collection', `Collection: ${state.collection}`]);
+  for (const topic of state.topics || []) plan.push([`topic:${topic}`, `#${topic}`]);
+  if (state.project) plan.push(['project', `Repo: ${state.project}`]);
   if (activity && state.kind !== 'all') plan.push(['kind', KIND_LABELS[state.kind]]);
   if (inventory) {
     if (state.ownerId) {
@@ -884,6 +923,9 @@ function removeFilter(key) {
   clearTimeout(searchTimer);
   const previous = state.q;
   if (key === 'q') { state.q = ''; $('search').value = ''; }
+  if (key === 'collection') state.collection = '';
+  if (key.startsWith('topic:')) state.topics = (state.topics || []).filter(t => t !== key.slice(6));
+  if (key === 'project') state.project = '';
   if (key === 'ownerId') { state.ownerId = ''; $('owner-filter').value = ''; }
   if (key === 'status') { state.status = 'all'; }
   if (key === 'expiry') { state.expiry = 'all'; $('expiry-filter').value = 'all'; }
@@ -896,6 +938,142 @@ function removeFilter(key) {
   }
   resetPagination(); writeUrl(); loadPage();
 }
+
+function renderFacets() {
+  const colGroup = $('collections-group'), colList = $('collections-list');
+  const topicGroup = $('topics-group'), topicList = $('topics-list');
+  if (!colGroup || !topicGroup) return;
+  const activeCols = libraryCollections || [];
+  colGroup.hidden = !activeCols.length;
+  colList.replaceChildren(...activeCols.map(c => {
+    const active = state.collection === c.name;
+    const dot = node('span', { className: 'collection-dot', ariaHidden: 'true' });
+    dot.dataset.dot = String(collectionColorIndex(c.name));
+    const btn = node('button', { type: 'button', className: 'facet-button', title: c.name },
+      node('span', { className: 'facet-name' }, dot, document.createTextNode(c.name)),
+      node('span', { className: 'facet-count', textContent: String(c.count) }));
+    if (active) btn.setAttribute('aria-current', 'true');
+    btn.addEventListener('click', () => toggleCollectionFilter(c.name));
+    return btn;
+  }));
+  const activeTopics = libraryTopics || [];
+  topicGroup.hidden = !activeTopics.length;
+  topicList.replaceChildren(...activeTopics.map(t => {
+    const active = (state.topics || []).includes(t.name);
+    const btn = node('button', { type: 'button', className: 'facet-button', title: `#${t.name}` },
+      node('span', { className: 'facet-name', textContent: `#${t.name}` }),
+      node('span', { className: 'facet-count', textContent: String(t.count) }));
+    btn.setAttribute('aria-pressed', String(active));
+    btn.addEventListener('click', () => toggleTopicFilter(t.name));
+    return btn;
+  }));
+}
+function ensureFilterableView() {
+  if (!LIBRARY_VIEWS.includes(state.view) && state.view !== 'admin') state.view = 'all';
+  if (state.view === 'bin') state.view = 'all';
+}
+function toggleCollectionFilter(name) {
+  ensureFilterableView();
+  state.collection = state.collection === name ? '' : name;
+  selectedIds.clear();
+  lastSelectedIndex = -1;
+  renderBulkBar();
+  resetPagination(); writeUrl(); closeNavigation(); loadPage();
+}
+function toggleTopicFilter(name) {
+  ensureFilterableView();
+  const cur = new Set(state.topics || []);
+  if (cur.has(name)) cur.delete(name); else if (cur.size < 12) cur.add(name);
+  state.topics = [...cur].sort();
+  selectedIds.clear();
+  lastSelectedIndex = -1;
+  renderBulkBar();
+  resetPagination(); writeUrl(); closeNavigation(); loadPage();
+}
+function toggleProjectFilter(name) {
+  ensureFilterableView();
+  state.project = state.project === name ? '' : name;
+  selectedIds.clear();
+  lastSelectedIndex = -1;
+  renderBulkBar();
+  resetPagination(); writeUrl(); closeNavigation(); loadPage();
+}
+function renderBulkBar() {
+  const bar = $('bulk-bar');
+  if (!bar) return;
+  const ids = [...selectedIds];
+  bar.hidden = !ids.length;
+  if (ids.length) $('bulk-count').textContent = `${ids.length} artifact${ids.length === 1 ? '' : 's'} selected`;
+  const selectAll = $('content').querySelector('.table-select-all');
+  if (selectAll && visibleManageableIds.length) {
+    const allChecked = visibleManageableIds.every(id => selectedIds.has(id));
+    const someChecked = visibleManageableIds.some(id => selectedIds.has(id));
+    selectAll.checked = allChecked;
+    selectAll.indeterminate = !allChecked && someChecked;
+  }
+}
+function toggleSelect(id, checked, shiftKey = false) {
+  const idx = visibleManageableIds.indexOf(id);
+  if (shiftKey && lastSelectedIndex >= 0 && idx >= 0) {
+    const [lo, hi] = idx < lastSelectedIndex ? [idx, lastSelectedIndex] : [lastSelectedIndex, idx];
+    for (let i = lo; i <= hi; i++) {
+      if (checked) selectedIds.add(visibleManageableIds[i]);
+      else selectedIds.delete(visibleManageableIds[i]);
+    }
+    syncSelectionDom();
+  } else {
+    if (checked) selectedIds.add(id); else selectedIds.delete(id);
+    syncSelectionDom();
+  }
+  lastSelectedIndex = idx;
+  renderBulkBar();
+}
+function syncSelectionDom() {
+  for (const box of $('content').querySelectorAll('.row-select[data-artifact-id]')) {
+    const on = selectedIds.has(box.dataset.artifactId);
+    box.checked = on;
+    box.closest('.library-row, .artifact-card')?.classList.toggle('is-selected', on);
+  }
+}
+function orgChipsFor(item) {
+  const hasAny = !!item.collection || (item.topics && item.topics.length) || (item.canManage && item.project);
+  if (!hasAny) return null;
+  const wrap = node('div', { className: 'org-chips' });
+  if (item.collection) {
+    const dot = node('span', { className: 'collection-dot', ariaHidden: 'true' });
+    dot.dataset.dot = String(collectionColorIndex(item.collection));
+    const pill = button('', () => toggleCollectionFilter(item.collection), `org-chip${state.collection === item.collection ? ' is-active' : ''}`);
+    pill.append(dot, document.createTextNode(item.collection));
+    pill.setAttribute('aria-label', `Filter by collection ${item.collection}`);
+    wrap.append(pill);
+  }
+  for (const topic of item.topics || []) {
+    const chip = button(`#${topic}`, () => toggleTopicFilter(topic), `org-chip topic${(state.topics || []).includes(topic) ? ' is-active' : ''}`);
+    chip.setAttribute('aria-label', `Filter by topic ${topic}`);
+    wrap.append(chip);
+  }
+  if (item.canManage && item.project) {
+    if (quarryOrigin) {
+      const link = node('a', {
+        className: 'org-chip repo',
+        href: `${quarryOrigin}/r/${item.project}`,
+        target: '_blank',
+        rel: 'noopener',
+        textContent: item.project,
+        title: `Open ${item.project} on Quarry`,
+      });
+      wrap.append(link);
+    } else {
+      const repoBtn = button(item.project, () => toggleProjectFilter(item.project), `org-chip repo${state.project === item.project ? ' is-active' : ''}`);
+      repoBtn.setAttribute('aria-label', `Filter by repository ${item.project}`);
+      wrap.append(repoBtn);
+    }
+  }
+  return wrap;
+}
+if ($('bulk-collection-btn')) $('bulk-collection-btn').addEventListener('click', () => openBulkOrganize([...selectedIds], 'collection'));
+if ($('bulk-topics-btn')) $('bulk-topics-btn').addEventListener('click', () => openBulkOrganize([...selectedIds], 'topics'));
+if ($('bulk-clear-btn')) $('bulk-clear-btn').addEventListener('click', () => { selectedIds.clear(); lastSelectedIndex = -1; syncSelectionDom(); renderBulkBar(); });
 
 let recentLoaded = false;
 // Recent links come from the same authorized library query the list uses.
@@ -1059,7 +1237,13 @@ async function loadPage(options = {}) {
   if (!hadContent) $('content').replaceChildren(node('div', { className: 'loading', textContent: `Loading ${inventory ? 'the instance inventory' : view === 'people' ? 'people and invitations' : view === 'activity' ? 'activity' : view === 'credentials' ? 'credentials' : view === 'publications' ? 'published links' : 'your work'}…` }));
   else $('content').classList.add('is-refreshing');
   try {
-    if (!(library || inventory)) { renderCoverage(null); hideSearchIndexPanel(); }
+    if (!(library || inventory)) {
+      selectedIds.clear();
+      lastSelectedIndex = -1;
+      renderBulkBar();
+      renderCoverage(null);
+      hideSearchIndexPanel();
+    }
     if (library || inventory) {
       if (inventory) {
         const users = await loadPeople();
@@ -1069,6 +1253,7 @@ async function loadPage(options = {}) {
         $('owner-filter').value = state.ownerId;
       }
       const items = []; let total = 0; let counts = null; let cursor = ''; let coverage; let range;
+      let collections = null; let topics = null;
       do {
         const p = new URLSearchParams({ q: requestedState.q, sort: requestedState.sort });
         if (paged) { p.set('page', String(requestedState.page)); p.set('pageSize', String(requestedState.pageSize)); }
@@ -1076,10 +1261,15 @@ async function loadPage(options = {}) {
           p.set('limit', String(Math.min(100, requestedState.n - items.length)));
           if (cursor) p.set('cursor', cursor);
         }
+        if (requestedState.collection) p.set('collection', requestedState.collection);
+        for (const topic of requestedState.topics || []) p.append('topic', topic);
+        if (requestedState.project) p.set('project', requestedState.project);
         if (inventory) { p.set('status', requestedState.status); if (requestedState.ownerId) p.set('ownerId', requestedState.ownerId); if (requestedState.expiry === 'soon') p.set('expiry', 'soon'); } else p.set('view', view);
         const data = await api(`${inventory ? '/api/admin/artifacts' : '/api/library'}?${p}`);
         if (seq !== loadSequence) return;
         items.push(...data.artifacts); total = data.total; counts = data.counts ?? counts;
+        collections = collections ?? data.collections ?? null;
+        topics = topics ?? data.topics ?? null;
         coverage = coverage ?? data.searchCoverage;
         cursor = data.nextCursor;
         if (paged) {
@@ -1090,6 +1280,9 @@ async function loadPage(options = {}) {
           break;
         }
       } while (cursor && items.length < requestedState.n);
+      if (collections !== null) libraryCollections = collections;
+      if (topics !== null) libraryTopics = topics;
+      renderFacets();
       renderArtifacts(items, inventory);
       renderActiveFilters();
       // Coverage describes how well a search can answer, so it belongs beside
@@ -1118,6 +1311,7 @@ async function loadPage(options = {}) {
       }
       pageLoadSucceeded = true;
     } else if (view === 'publications') {
+      selectedIds.clear(); renderBulkBar();
       const data = await api('/api/publications');
       if (seq !== loadSequence) return;
       renderPublications(data.publications);
@@ -1317,22 +1511,33 @@ function loadPreviews() {
 window.addEventListener('pagehide', clearPreviews);
 window.addEventListener('pageshow', e => { if (e.persisted) loadPreviews(); });
 function renderArtifacts(items, inventory, append = false) {
+  const selectable = state.view !== 'bin';
+  if (!append) {
+    lastSelectedIndex = -1;
+    visibleManageableIds = selectable ? items.filter(i => i.canManage).map(i => i.id) : [];
+    for (const id of [...selectedIds]) if (!visibleManageableIds.includes(id)) selectedIds.delete(id);
+  } else if (selectable) {
+    for (const item of items) if (item.canManage && !visibleManageableIds.includes(item.id)) visibleManageableIds.push(item.id);
+  }
   if (append) {
     const rows = $('content').querySelector('.artifact-table tbody');
-    if (rows && !inventory) { rows.append(...items.map(artifactTableRow)); return; }
+    if (rows && !inventory) { rows.append(...items.map(artifactTableRow)); renderBulkBar(); return; }
     const list = $('content').querySelector('.artifact-grid, .artifact-list');
-    if (list) { list.append(...artifactEntries(items, inventory, list.classList.contains('artifact-grid'))); loadPreviews(); return; }
+    if (list) { list.append(...artifactEntries(items, inventory, list.classList.contains('artifact-grid'))); loadPreviews(); renderBulkBar(); return; }
   }
   if (!items.length && state.view === 'bin' && !state.q) {
+    renderBulkBar();
     $('content').replaceChildren(empty('The recycle bin is empty', 'Deleted and expired artifacts you own appear here for 30 days, until you restore them or they are deleted for good.'));
     return;
   }
-  if (!items.length && state.view === 'archived' && !state.q) {
+  if (!items.length && state.view === 'archived' && !state.q && !state.collection && !state.topics?.length && !state.project) {
+    renderBulkBar();
     $('content').replaceChildren(empty('Nothing archived', 'Archived artifacts you own or can access will appear here. Creators can restore them from the artifact menu.'));
     return;
   }
   if (!items.length) {
-    const filtered = !!state.q || (inventory && (!!state.ownerId || state.status !== 'all' || state.expiry === 'soon')) || (state.view === 'activity' && state.kind !== 'all');
+    renderBulkBar();
+    const filtered = !!state.q || !!state.collection || !!(state.topics && state.topics.length) || !!state.project || (inventory && (!!state.ownerId || state.status !== 'all' || state.expiry === 'soon')) || (state.view === 'activity' && state.kind !== 'all');
     // An empty search names the scope it searched and points at Archived, but
     // never claims a count of work the reader cannot see.
     const searchEmpty = !!state.q && !inventory;
@@ -1346,12 +1551,14 @@ function renderArtifacts(items, inventory, append = false) {
   const grid = !inventory && layout === 'grid';
   if (!inventory && !grid) {
     $('content').replaceChildren(artifactTable(items));
+    renderBulkBar();
     return;
   }
   const list = node('div', { className: grid ? 'artifact-grid' : 'artifact-list', role: 'list' }, ...artifactEntries(items, inventory, grid));
   const headings = node('div', { className: `inventory-head${inventory ? ' inventory' : ''}`, ariaHidden: 'true' },
     ...(inventory ? ['Artifact', 'Owner', 'Visibility', 'Status', 'Updated', 'Expires', ''] : ['Artifact', 'Owner', 'Updated', '', '']).map(textContent => node('span', { textContent })));
   $('content').replaceChildren(...(grid ? [list] : [headings, list]));
+  renderBulkBar();
   loadPreviews();
 }
 function chooseSort(sort) {
@@ -1361,6 +1568,20 @@ function chooseSort(sort) {
 }
 function artifactTable(items) {
   const head = node('tr');
+  if (state.view !== 'bin' && visibleManageableIds.length) {
+    const thSel = node('th', { className: 'table-select-col' });
+    thSel.setAttribute('scope', 'col');
+    const allBox = node('input', { type: 'checkbox', className: 'row-select table-select-all', ariaLabel: 'Select all manageable artifacts on this page' });
+    allBox.addEventListener('change', () => {
+      for (const id of visibleManageableIds) {
+        if (allBox.checked) selectedIds.add(id); else selectedIds.delete(id);
+      }
+      syncSelectionDom();
+      renderBulkBar();
+    });
+    thSel.append(allBox);
+    head.append(thSel);
+  }
   for (const [label, sort] of [['Artifact', 'name'], ['Updated', 'recent'], ['Expires', 'expiry'], ['Shared to', null], ['Actions', null]]) {
     const th = node('th');
     th.setAttribute('scope', 'col');
@@ -1394,13 +1615,26 @@ function artifactTableRow(item) {
   }
   const detail = button('Details', () => openArtifactDetails(item), 'artifact-details-button');
   detail.setAttribute('aria-label', `Search and date details for ${item.title || 'artifact'}`);
-  const summary = node('div', { className: 'table-artifact' }, node('div', { className: 'table-title-line' }, title, detail));
+  const orgChips = orgChipsFor(item);
+  const summary = node('div', { className: 'table-artifact' }, node('div', { className: 'table-title-line' }, title, detail), ...(orgChips ? [orgChips] : []));
   const cell = (label, className, ...children) => node('td', { className }, node('span', { className: 'mobile-cell-label', textContent: label }), ...children);
   const updated = node('time', { dateTime: item.updatedAt, textContent: relativeDate(item.updatedAt), title: `${dateTimeText(item.updatedAt)} (${timeZoneName()})` });
   const expiry = item.purgeAt ? node('time', { dateTime: item.purgeAt, textContent: `Deleted ${expiryLabel(item.purgeAt)}`, title: `Deleted for good ${dateTimeText(item.purgeAt)} (${timeZoneName()})` }) : item.expiresAt ? node('time', { className: expirySoon(item.expiresAt) ? 'is-near-deadline' : '', dateTime: item.expiresAt, textContent: expiryLabel(item.expiresAt), title: `${dateTimeText(item.expiresAt)} (${timeZoneName()})` }) : node('span', { textContent: 'Never' });
   const menu = button('⋯', () => openManage(item), 'icon-button artifact-menu');
   menu.setAttribute('aria-label', `${item.canManage ? 'Manage' : 'Details for'} ${item.title || 'artifact'}`);
-  return node('tr', { className: `library-row${item.archived ? ' is-archived' : ''}` },
+  const selectCells = [];
+  if (state.view !== 'bin' && visibleManageableIds.length) {
+    const tdSel = node('td', { className: 'table-select-cell' });
+    if (item.canManage) {
+      const box = node('input', { type: 'checkbox', className: 'row-select', checked: selectedIds.has(item.id), ariaLabel: `Select ${item.title || 'artifact'}` });
+      box.dataset.artifactId = item.id;
+      box.addEventListener('click', e => toggleSelect(item.id, box.checked, e.shiftKey));
+      tdSel.append(box);
+    }
+    selectCells.push(tdSel);
+  }
+  return node('tr', { className: `library-row${item.archived ? ' is-archived' : ''}${selectedIds.has(item.id) ? ' is-selected' : ''}` },
+    ...selectCells,
     node('td', { className: 'table-artifact-cell' }, summary), cell('Updated', 'table-updated', updated), cell('Expires', 'table-expires', expiry),
     cell('Shared to', 'table-sharing', sharingSummary(item)),
     node('td', { className: 'table-actions' }, node('div', { className: 'table-action-buttons' }, starButton(item, 'row-star'), menu)));
@@ -1492,8 +1726,9 @@ function artifactEntries(items, inventory, grid) {
       ? `${mine(item) ? 'You' : item.ownerName || 'Instance owner'} · ${item.visibility === 'shared' ? 'Shared' : 'Private'} · ${item.archived ? 'Archived' : 'Active'}`
       : meta(item);
     // The inventory is about everyone's work; the reader's own access is beside the point there.
+    const orgChips = orgChipsFor(item);
     const summary = node('div', {}, title, node('div', { className: 'shelf-meta' }, inventory ? null : badge,
-      node('span', { className: 'artifact-meta', title: subtitle, textContent: subtitle })));
+      node('span', { className: 'artifact-meta', title: subtitle, textContent: subtitle })), ...(orgChips ? [orgChips] : []));
     if (inventory) summary.append(node('div', { className: 'inventory-mobile' },
       node('span', { textContent: `${mine(item) ? 'You' : item.ownerName || 'Instance owner'} · ${item.visibility === 'shared' ? 'Shared' : 'Private'} · ${item.archived ? 'Archived' : 'Active'}` }),
       node('span', { className: 'inventory-expiration', textContent: expirationSummary(item) })));
@@ -1505,11 +1740,19 @@ function artifactEntries(items, inventory, grid) {
     if (searchDetail && !grid) summary.append(searchDetail);
     const menu = button('⋯', () => openManage(item), 'icon-button artifact-menu');
     menu.setAttribute('aria-label', `${item.canManage ? 'Manage' : 'Details for'} ${item.title || 'artifact'}`);
-    const entry = node('article', { className: grid ? 'artifact-card' : `artifact-row${inventory ? ' inventory-row' : ''}${item.archived ? ' is-archived' : ''}`, role: 'listitem' });
+    const entry = node('article', { className: `${grid ? 'artifact-card' : `artifact-row${inventory ? ' inventory-row' : ''}${item.archived ? ' is-archived' : ''}`}${selectedIds.has(item.id) ? ' is-selected' : ''}`, role: 'listitem' });
     if (grid) {
       const preview = binnedLink(node('a', { className: 'artifact-preview', href: viewerUrl(item), tabIndex: -1, ariaHidden: 'true' }), item);
       preview.dataset.id = item.id;
-      entry.append(preview, node('div', { className: 'artifact-summary' }, summary, node('div', { className: 'card-actions' }, starButton(item, 'icon-button star-button'), menu)));
+      const cardActions = node('div', { className: 'card-actions' });
+      if (state.view !== 'bin' && item.canManage) {
+        const box = node('input', { type: 'checkbox', className: 'row-select', checked: selectedIds.has(item.id), ariaLabel: `Select ${item.title || 'artifact'}` });
+        box.dataset.artifactId = item.id;
+        box.addEventListener('click', e => toggleSelect(item.id, box.checked, e.shiftKey));
+        cardActions.append(box);
+      }
+      cardActions.append(starButton(item, 'icon-button star-button'), menu);
+      entry.append(preview, node('div', { className: 'artifact-summary' }, summary, cardActions));
       if (searchDetail) entry.append(searchDetail);
     } else {
       entry.append(summary, cell('Owner: ', 'owner-cell', mine(item) ? 'You' : item.ownerName || 'Instance owner'));
@@ -1533,6 +1776,8 @@ const modals = createLibraryModals({
   api,
   getUser: () => user,
   getEpoch: () => accountEpoch,
+  getCollections: () => libraryCollections,
+  getTopics: () => libraryTopics,
   mine,
   viewerUrl,
   loadPage,
@@ -1557,8 +1802,13 @@ const modals = createLibraryModals({
     resetPagination();
     writeUrl();
   },
+  onOrganized: () => {
+    selectedIds.clear();
+    lastSelectedIndex = -1;
+    renderBulkBar();
+  },
 });
-const { openDialog, closeDialog, confirmAction, openManage, openSharing, openSuspend, openInvite, openUpload, openCreateCredential } = modals;
+const { openDialog, closeDialog, confirmAction, openManage, openOrganize, openBulkOrganize, openSharing, openSuspend, openInvite, openUpload, openCreateCredential } = modals;
 
 const adminViews = createAdminViews({
   api,
@@ -1585,6 +1835,7 @@ async function main() {
     if (loginToken) return showLogin();
     const session = await api('/api/session');
     user = session.user;
+    quarryOrigin = session.quarryOrigin || '';
     adoptAccount(user);
     // Already signed in: /login?returnTo=… goes straight to where it pointed,
     // whether that is a library view or one artifact. Ask for nothing.

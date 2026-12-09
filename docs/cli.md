@@ -6,11 +6,12 @@ Reference for `scripts/publish-html.mjs` and direct Fossil access against a Cata
 
 ```bash
 node scripts/publish-html.mjs [publish] [options] <file.html | dir>
-node scripts/publish-html.mjs update <edit-url> <file.html | dir> [--message <text>] [--title <text>] [--notes <file>] [--icon <name>]
+node scripts/publish-html.mjs update <edit-url> <file.html | dir> [--message <text>] [--title <text>] [--notes <file>] [--icon <name>] [--collection <name>] [--topic <slug>]
 node scripts/publish-html.mjs update <url>/v/<id> <file.html | dir>   # uses HTML_PUBLISHER_TOKEN when authorized
 node scripts/publish-html.mjs read <url>[@<check-in>] [--out <dir>]
 node scripts/publish-html.mjs history <url>
-node scripts/publish-html.mjs list
+node scripts/publish-html.mjs list [--collection <name>] [--topic <slug>] [--project <owner/name>] [--json]
+node scripts/publish-html.mjs organize <url-or-id>... [--collection <name|none>] [--topic <slug>] [--add-topic <slug>] [--remove-topic <slug>] [--project <owner/name|none>] [--json]
 node scripts/publish-html.mjs search <query> [--artifact <capability-url>] [--limit 25] [--cursor <cursor>] [--json]
 node scripts/publish-html.mjs clean-link <edit-or-plain-url> [--json]
 node scripts/publish-html.mjs delete <edit-url> [--forever]
@@ -37,7 +38,11 @@ A single HTML file is stored as `index.html`. A directory is stored as-is and re
 | `--title <text>` | Display title | filename |
 | `--icon <name>` | Trusted topic icon (see Artifact icons below) | `document` |
 | `--ttl <duration>` | Lifespan: `1h`, `6h`, `24h`, `7d`, `30d`, `never` | kept (`never`) when omitted |
-| `--project <owner/name>` | Project key for dormancy grouping | git origin of input folder |
+| `--project <owner/name>` | Repository key for grouping and dormancy (`none` clears in `organize`) | `zit remote` or git origin of input folder |
+| `--collection <name>` | Primary collection (project/initiative, 1–60 chars; `none` clears in `organize`) | none |
+| `--topic <slug>` | Lowercase topic tag (repeatable, up to 12; replaces topics in `organize`) | none |
+| `--add-topic <slug>` | Add a topic in `organize` (repeatable) | none |
+| `--remove-topic <slug>` | Remove a topic in `organize` (repeatable) | none |
 | `--slug <slug>` | Vanity slug `[a-z0-9-]{1,64}` in URLs instead of random ID | none |
 | `--message <text>` | Check-in comment | `Publish <name>` / `Update <name>` |
 | `--notes <file>` | Ship file as `NOTES.md` beside `index.html` | none |
